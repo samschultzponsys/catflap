@@ -532,15 +532,18 @@ def test_tray_adguard_menu_pause_and_auto_resume(qapp, manager, monkeypatch):
     app.timer.stop()
     wait_for(qapp, lambda: app.ag_state == "on")
     labels = _labels(app.menu)
-    assert "AdGuard Ad Blocking: Protecting" in labels and "Pause AdGuard" in labels
+    # One line like a connection, plus one options menu (the same as in the window).
+    assert "AdGuard: Protecting  (Turn off)" in labels and "    AdGuard options" in labels
     assert "AdGuard: Protecting" in app.tray.toolTip()
-    pause_menu = next(a.menu() for a in app.menu.actions() if a.text() == "Pause AdGuard")
-    next(a for a in pause_menu.actions() if a.text() == "For 5 minutes").trigger()
+    opts = next(a.menu() for a in app.menu.actions() if a.text() == "    AdGuard options")
+    next(a for a in opts.actions() if a.text() == "Pause for 5 minutes").trigger()
     wait_for(qapp, lambda: not app.ag_busy)
     assert ag.calls == ["stop"] and app.ag_state == "paused"
     assert adguard.PAUSE_KEY in manager.store.settings()
-    assert any(t.startswith("AdGuard Ad Blocking: Paused, 5 min left") for t in _labels(app.menu))
-    assert "Resume AdGuard now" in _labels(app.menu)
+    assert any(t.startswith("AdGuard: Paused, 5 min left") and t.endswith("(Resume)")
+               for t in _labels(app.menu))
+    opts = next(a.menu() for a in app.menu.actions() if a.text() == "    AdGuard options")
+    assert "Resume AdGuard now" in _labels(opts)
 
     # Time's up: the next poll turns it back on.
     app.settings[adguard.PAUSE_KEY] = 1.0
@@ -572,8 +575,8 @@ def test_tray_adguard_toggle_and_hide_shield(qapp, manager):
     app = tray.TrayApp(qapp, manager, adguard_cli=ag)
     app.timer.stop()
     wait_for(qapp, lambda: app.ag_state == "off")
-    toggle = next(a for a in app.menu.actions() if a.text().startswith("AdGuard Ad Blocking"))
-    assert toggle.isCheckable() and not toggle.isChecked()
+    toggle = next(a for a in app.menu.actions() if a.text().startswith("AdGuard:"))
+    assert toggle.text() == "AdGuard: Turned off  (Turn on)"
     toggle.trigger()
     wait_for(qapp, lambda: app.ag_state == "on" and not app.ag_busy)
     app.set_adguard_show(False)
@@ -604,12 +607,12 @@ def test_tray_adguard_update_notice(qapp, manager, monkeypatch):
     monkeypatch.setattr(app.tray, "showMessage", lambda *a, **k: shown.append(a[1]))
     wait_for(qapp, lambda: not app._ag_polling)
     app.poll_adguard()
-    wait_for(qapp, lambda: "Update AdGuard to 1.5.1…" in _labels(app.menu))
+    wait_for(qapp, lambda: "    ⬆ Update AdGuard to 1.5.1…" in _labels(app.menu))
     assert app.settings["adguard_update_notified"] == "1.5.1"
     app.poll_adguard()
     wait_for(qapp, lambda: not app._ag_polling)
     assert len([m for m in shown if "1.5.1" in m]) <= 1              # told once per version
-    next(a for a in app.menu.actions() if a.text() == "Update AdGuard to 1.5.1…").trigger()
+    next(a for a in app.menu.actions() if a.text() == "    ⬆ Update AdGuard to 1.5.1…").trigger()
     assert opened == ["adguard-cli stop && adguard-cli update ; adguard-cli start"]
 
 
@@ -647,7 +650,7 @@ def test_flatpak_without_permission_asks_as_soon_as_adguard_is_seen(qapp, manage
     app.timer.stop()
     wait_for(qapp, lambda: shown and restarted)
     assert shown == [True] and app.adguard_needs_permission
-    assert "⚠ Let CatFlap control AdGuard…" in _labels(app.menu)
+    assert "AdGuard: CatFlap needs permission to control it  (Allow…)" in _labels(app.menu)
     assert "needs permission" in app.tray.toolTip()
     red = app._tray_icon().pixmap(64, 64).toImage().pixelColor(13, 12)
     assert red.red() > 180 and red.green() < 100                     # red "!" shield
@@ -668,7 +671,7 @@ def test_flatpak_permission_declined_stays_quiet(qapp, manager, monkeypatch):
     app = tray.TrayApp(qapp, manager, adguard_cli=FakeAdGuard("no-access"))
     app.timer.stop()
     wait_for(qapp, lambda: app.ag_in_sandbox_seen)
-    assert "⚠ Let CatFlap control AdGuard…" in _labels(app.menu)    # still reachable
+    assert "AdGuard: CatFlap needs permission to control it  (Allow…)" in _labels(app.menu)    # still reachable
     assert app._tray_icon().pixmap(64, 64).toImage().pixelColor(13, 12).alpha() == 0
 
 
@@ -922,3 +925,33 @@ def test_no_system_vpn_list_setting_on_windows_style_backend(qapp, manager):
     app = tray.TrayApp(qapp, manager)
     app.timer.stop()
     assert not hasattr(app.window, "a_keep_entries")
+
+
+@linux_only
+def test_adguard_is_a_card_and_a_row(qapp, manager):
+    from catflap.ui_views import ADGUARD
+    ag = FakeAdGuard("on")
+    app = tray.TrayApp(qapp, manager, adguard_cli=ag)
+    app.timer.stop()
+    wait_for(qapp, lambda: app.ag_state == "on")
+    app.show_window()
+    w = app.window
+    w.set_mode("basic", save=False)
+    card = w.basic.ag_card
+    assert not card.isHidden() and card.button.text() == "Turn off" and not card.pause.isHidden()
+    card.button.click()                                   # same as the tray line
+    wait_for(qapp, lambda: app.ag_state == "off" and not app.ag_busy)
+    assert card.button.text() == "Turn on" and card.pause.isHidden()
+    w.set_mode("advanced", save=False)
+    rows = [w.advanced.sites.item(r, 1).data(__import__("PySide6.QtCore", fromlist=["Qt"]).Qt.UserRole)
+            for r in range(w.advanced.sites.rowCount())]
+    assert ADGUARD in rows
+    menu = tray.QtWidgets.QMenu()
+    app.fill_adguard_menu(menu)                           # the one shared menu
+    labels = _labels(menu)
+    for want in ("Turn on AdGuard", "Pause for 5 minutes", "Update AdGuard…",
+                 "Check HTTPS filtering…", "Show filter lists",
+                 "Show AdGuard's shield on the tray icon"):
+        assert want in labels
+    assert w.ag_menu.menuAction().isVisible()
+    w.hide()

@@ -14,9 +14,11 @@ Windows uses the notification area.
   a failure.
 * Notifications, start-at-login, update check at start-up and every 6 hours, with install-aware
   update instructions.
-* Linux with AdGuard for Linux (adguard-cli) installed: an AdGuard section in
-  the tray menu (on/off, pause, HTTPS filtering check) and a shield in the
-  icon's top-left corner (green on, amber paused, white off).
+* Linux with AdGuard for Linux (adguard-cli) installed: AdGuard is listed like
+  any connection (a card in the window, a line in the tray menu that turns it
+  on and off), with one AdGuard menu (pause, updates, HTTPS filtering, tools)
+  that's the same everywhere, and a shield in the icon's top-left corner
+  (green on, amber paused, white off).
 
 All real work happens in :class:`catflap.core.Manager` on worker threads.
 """
@@ -83,6 +85,8 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
         for v in (self.basic, self.advanced):
             v.toggleRequested.connect(self.app.toggle)
             v.addSiteRequested.connect(self.app.add_site)
+            v.adguardAction.connect(self.app.adguard_action)
+            v.adguardMenu.connect(self.adguard_popup)
         self.basic.switchRequested.connect(lambda: self.set_mode("advanced"))
         self.advanced.switchRequested.connect(lambda: self.set_mode("basic"))
         self.basic.removeRequested.connect(self.remove_site)
@@ -134,16 +138,6 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
                      lambda: self.app.set_setting("close_behavior", "ask"))
         sm.addAction("Check for other VPN software…",
                      lambda: self.app.check_conflicting_apps(manual=True))
-        if sys.platform != "win32":
-            am = sm.addMenu("AdGuard Ad Blocking")
-            self.a_adguard_show = am.addAction("Show AdGuard's status on the tray icon")
-            self.a_adguard_show.setCheckable(True)
-            self.a_adguard_show.setChecked(self.app.settings.get(adguard.SHOW_KEY, True))
-            self.a_adguard_show.toggled.connect(self.app.set_adguard_show)
-            am.addAction("Check HTTPS filtering…", self.app.adguard_https_check)
-            am.addAction("Exclude an app from HTTPS filtering…", self.app.adguard_exclude)
-            if adguard.in_flatpak():
-                am.addAction("Let CatFlap control AdGuard (Flatpak)…", self.app.adguard_flatpak_help)
         tm = sm.addMenu("Tray icon when connected")
         tgrp = QtGui.QActionGroup(self)
         current = self.app.settings.get("tray_style", "site")
@@ -155,6 +149,11 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
             a.setChecked(style == current)
             tgrp.addAction(a)
             a.triggered.connect(lambda _=False, st=style: self.app.set_tray_style(st))
+        # AdGuard gets its own menu (the same one as everywhere else), shown only when
+        # AdGuard for Linux is installed or waiting for the Flatpak permission.
+        self.ag_menu = mb.addMenu("&AdGuard")
+        self.ag_menu.aboutToShow.connect(lambda: self.app.fill_adguard_menu(self.ag_menu))
+        self.ag_menu.menuAction().setVisible(False)
         hm = mb.addMenu("&Help")
         hm.addAction("Setup guide…", self.app.first_run)
         hm.addAction("Check for updates…", lambda: self.app.check_updates(interactive=True))
@@ -172,8 +171,17 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
 
     def refresh(self) -> None:
         a = self.app
+        ag = a.adguard_view_state()
+        self.ag_menu.menuAction().setVisible(ag is not None)
         self.stack.currentWidget().update_data(a.profiles, a.status, a.errors, a.busy,
-                                               gateways=a.m.store.gateways(), checks=a.checks)
+                                               gateways=a.m.store.gateways(), checks=a.checks,
+                                               adguard=ag)
+
+    def adguard_popup(self, anchor) -> None:
+        """The AdGuard menu, under a button (Basic card ⋯, Advanced "AdGuard ▾")."""
+        menu = QtWidgets.QMenu(self)
+        self.app.fill_adguard_menu(menu)
+        menu.exec(anchor.mapToGlobal(QtCore.QPoint(0, anchor.height())))
 
     # -- advanced actions
     def on_action(self, act: str, name: str) -> None:
@@ -582,10 +590,13 @@ class TrayApp(QtCore.QObject if QtCore else object):
         groups: dict[str, list[Profile]] = {}
         for p in self.profiles.values():
             vendor = DRIVERS[p.vendor].display_name if p.vendor in DRIVERS else p.vendor
-            groups.setdefault(f"{p.gateway or 'Imported'} · {vendor}", []).append(p)
+            key = "~VPN services" if p.is_vpn else f"{p.gateway or 'Imported'} · {vendor}"
+            groups.setdefault(key, []).append(p)
+        ag_line = self.adguard_shown or self.adguard_needs_permission
+        titled = len(groups) + (1 if ag_line else 0) > 1
         for g in sorted(groups):
-            if len(groups) > 1:
-                m.addSection(g)
+            if titled:
+                m.addSection(g.lstrip("~"))
             for p in sorted(groups[g], key=lambda x: x.display.lower()):
                 st = self.status.get(p.name)
                 active = bool(st and st.active)
@@ -594,16 +605,14 @@ class TrayApp(QtCore.QObject if QtCore else object):
                 a = m.addAction(dot_icon(p.color or GREY, active), f"{p.display}: {text}  ({verb})")
                 a.setEnabled(p.name not in self.busy)
                 a.triggered.connect(lambda _=False, n=p.name: self.toggle(n))
-        if groups:
-            m.addSeparator()
-        if self.adguard_shown:
-            self._build_adguard_menu(m)
-            m.addSeparator()
-        elif self.adguard_needs_permission:
-            m.addAction(shield_icon("attention"), "⚠ Let CatFlap control AdGuard…",
-                        self.adguard_flatpak_help)
+        if ag_line:
+            if titled:
+                m.addSection("Ad blocking")
+            self._build_adguard_tray_lines(m)
+        if groups or ag_line:
             m.addSeparator()
         m.addAction("Add a site…", self.add_site)
+        m.addAction("Add a VPN service…", self.add_vpn)
         m.addAction("Open CatFlap", self.show_window)
         if self.update_status and self.update_status.available:
             m.addAction(f"Update to {self.update_status.latest.version}…",
@@ -655,11 +664,12 @@ class TrayApp(QtCore.QObject if QtCore else object):
             self._detect_in_sandbox()
         if st.update != self.ag_update:
             self.ag_update = st.update
-            self._build_menu()
+            self._render()
         if st.update and self.settings.get("adguard_update_notified") != st.update:
             self.set_setting("adguard_update_notified", st.update)
-            self.tray.showMessage("AdGuard update", f"AdGuard {st.update} is available. Tray menu → "
-                                  f"Update AdGuard to {st.update}…",
+            self.tray.showMessage("AdGuard update", f"AdGuard {st.update} is available. Click "
+                                  f"Update AdGuard to {st.update}… in the tray menu or the "
+                                  "CatFlap window.",
                                   QtWidgets.QSystemTrayIcon.Information, 8000)
         state = adguard.effective_state(st.state, self.settings)
         if state == adguard.PAUSED and adguard.pause_due(self.settings):
@@ -672,51 +682,112 @@ class TrayApp(QtCore.QObject if QtCore else object):
         self.set_setting(adguard.SHOW_KEY, bool(on))
         self._render()
 
-    def _build_adguard_menu(self, m) -> None:
-        st = self.ag_state
-        label = "working…" if self.ag_busy else adguard.describe(st, self.settings)
-        a = m.addAction(shield_icon(st), f"AdGuard Ad Blocking: {label}")
-        a.setCheckable(True)
-        a.setChecked(st == adguard.ON)
-        a.setEnabled(not self.ag_busy)
-        if self.ag_text:
-            a.setToolTip(self.ag_text)
-        a.triggered.connect(lambda on: self.adguard_do("on" if on else "off"))
-        if st == adguard.ON:
-            pm = m.addMenu("Pause AdGuard")
-            pm.setEnabled(not self.ag_busy)
-            for mins, text in ((5, "For 5 minutes"), (30, "For 30 minutes"), (60, "For 1 hour"),
-                               (None, "Until I resume")):
-                pm.addAction(text, lambda mi=mins: self.adguard_do("pause", minutes=mi))
-        elif st == adguard.PAUSED:
-            r = m.addAction("Resume AdGuard now", lambda: self.adguard_do("resume"))
-            r.setEnabled(not self.ag_busy)
-        if self.ag_update:
-            m.addAction(f"Update AdGuard to {self.ag_update}…", self.adguard_update)
-        more = m.addMenu("AdGuard")
-        more.addAction("Check HTTPS filtering…", self.adguard_https_check)
-        more.addAction("Exclude an app from HTTPS filtering…", self.adguard_exclude)
-        more.addSeparator()
-        more.addAction("Show filter lists", lambda: self.adguard_output("Filter lists", self.ag.filters_list))
-        more.addAction("Check for AdGuard and filter updates",
+    # One AdGuard entry, treated like a connection: a line that turns it on and off
+    # (like Connect / Disconnect), and the same full menu everywhere it appears.
+    def adguard_view_state(self) -> dict | None:
+        """What the views show for AdGuard (None: not installed / not reachable)."""
+        if not (self.adguard_shown or self.adguard_needs_permission):
+            return None
+        state = "attention" if not self.adguard_shown else self.ag_state
+        return {"state": state, "busy": self.ag_busy, "update": self.ag_update,
+                "label": ("CatFlap needs permission to control it" if state == "attention"
+                          else adguard.describe(self.ag_state, self.settings)),
+                "text": self.ag_text}
+
+    @staticmethod
+    def adguard_verb(state: str) -> str:
+        return {adguard.ON: "Turn off", adguard.PAUSED: "Resume", "attention": "Allow…"}.get(
+            state, "Turn on")
+
+    def _build_adguard_tray_lines(self, m) -> None:
+        v = self.adguard_view_state()
+        state = v["state"]
+        text = "working…" if v["busy"] else v["label"]
+        a = m.addAction(shield_icon(state), f"AdGuard: {text}  ({self.adguard_verb(state)})")
+        a.setEnabled(not v["busy"])
+        if v["text"]:
+            a.setToolTip(v["text"])
+        a.triggered.connect(lambda: self.adguard_action("toggle"))
+        if state == "attention":
+            return
+        if v["update"]:
+            m.addAction(f"    ⬆ Update AdGuard to {v['update']}…", self.adguard_update)
+        sub = m.addMenu("    AdGuard options")
+        sub.aboutToShow.connect(lambda: self.fill_adguard_menu(sub))
+        self.fill_adguard_menu(sub)
+
+    def fill_adguard_menu(self, menu) -> None:
+        """The full AdGuard menu: tray submenu, Basic card ⋯, Advanced and menu bar."""
+        menu.clear()
+        v = self.adguard_view_state()
+        if v is None:
+            menu.addAction("AdGuard for Linux isn't installed").setEnabled(False)
+            return
+        state, busy = v["state"], v["busy"]
+        if state == "attention":
+            menu.addAction(shield_icon("attention"), "Let CatFlap control AdGuard…",
+                           self.adguard_flatpak_help)
+            return
+        head = menu.addAction(shield_icon(state), f"{self.adguard_verb(state)} AdGuard"
+                              if state != adguard.PAUSED else "Resume AdGuard now")
+        head.setEnabled(not busy)
+        head.triggered.connect(lambda: self.adguard_action("toggle"))
+
+        menu.addSection("Pause")
+        for mins, text in ((5, "Pause for 5 minutes"), (30, "Pause for 30 minutes"),
+                           (60, "Pause for 1 hour"), (None, "Pause until I resume")):
+            a = menu.addAction(text, lambda mi=mins: self.adguard_do("pause", minutes=mi))
+            a.setEnabled(state == adguard.ON and not busy)
+
+        menu.addSection("Updates")
+        if v["update"]:
+            menu.addAction(f"⬆ Update AdGuard to {v['update']}…", self.adguard_update)
+        else:
+            menu.addAction("Update AdGuard…", self.adguard_update)
+        menu.addAction("Check for AdGuard and filter updates",
                        lambda: self.adguard_output("AdGuard updates", self.ag.check_update))
-        more.addAction("Connect the AdGuard browser extension",
-                       lambda: self.adguard_output("Browser extension", self.ag.install_browser_integration))
-        more.addAction("License information",
-                       lambda: self.adguard_output("License", self.ag.license))
-        more.addSeparator()
-        more.addAction("Set up the HTTPS filtering certificate…",
+
+        menu.addSection("HTTPS filtering")
+        menu.addAction("Check HTTPS filtering…", self.adguard_https_check)
+        menu.addAction("Exclude an app from HTTPS filtering…", self.adguard_exclude)
+        menu.addAction("Set up the HTTPS filtering certificate…",
                        lambda: self._adguard_terminal(self.ag.argv("cert")))
-        more.addAction("Start AdGuard when the computer starts…",
+
+        menu.addSection("More")
+        menu.addAction("Show filter lists",
+                       lambda: self.adguard_output("Filter lists", self.ag.filters_list))
+        menu.addAction("Connect the AdGuard browser extension",
+                       lambda: self.adguard_output("Browser extension", self.ag.install_browser_integration))
+        menu.addAction("License information", lambda: self.adguard_output("License", self.ag.license))
+        menu.addAction("Start AdGuard when the computer starts…",
                        lambda: self._adguard_terminal(self.ag.argv("install-service")))
-        more.addAction("Update AdGuard…", self.adguard_update)
-        more.addAction("Run AdGuard setup in a terminal…",
+        menu.addAction("Run AdGuard setup in a terminal…",
                        lambda: self._adguard_terminal(self.ag.argv("configure")))
-        more.addSeparator()
-        show = more.addAction("Show status on the tray icon")
+        show = menu.addAction("Show AdGuard's shield on the tray icon")
         show.setCheckable(True)
         show.setChecked(self.settings.get(adguard.SHOW_KEY, True))
         show.toggled.connect(self.set_adguard_show)
+
+    def adguard_action(self, act: str) -> None:
+        """Clicks from the views and the tray line: toggle, pause:<min|forever>, update..."""
+        if act == "toggle":
+            if self.adguard_needs_permission and not self.adguard_shown:
+                self.adguard_flatpak_help()
+            elif self.ag_state == adguard.ON:
+                self.adguard_do("off")
+            elif self.ag_state == adguard.PAUSED:
+                self.adguard_do("resume")
+            else:
+                self.adguard_do("on")
+        elif act.startswith("pause:"):
+            arg = act.split(":", 1)[1]
+            self.adguard_do("pause", minutes=None if arg == "forever" else int(arg))
+        elif act == "update":
+            self.adguard_update()
+        elif act == "https-check":
+            self.adguard_https_check()
+        elif act == "permission":
+            self.adguard_flatpak_help()
 
     def adguard_do(self, what: str, minutes: int | None = None, notify: str = "") -> None:
         """Turn AdGuard on/off, pause or resume it, in the background."""
@@ -802,7 +873,7 @@ class TrayApp(QtCore.QObject if QtCore else object):
                                               + adguard.update_script(self.ag, running))
         self.ag.update_available = None             # re-learned from the next output if still due
         self.ag_update = None
-        self._build_menu()
+        self._render()
 
     def adguard_output(self, title: str, fn) -> None:
         from .ui_adguard import TextDialog

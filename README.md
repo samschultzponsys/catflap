@@ -655,7 +655,8 @@ router without adding a site yet.
 
 ### Basic view
 
-One card per site: its name, its color, its state (*Connected*, *Not
+One card per site and VPN service (and one for AdGuard, if installed: see
+[AdGuard Ad Blocking](#adguard-ad-blocking-linux)): its name, its color, its state (*Connected*, *Not
 connected*, or *Couldn't connect: <reason>*), and one **Connect / Disconnect**
 button. The red **✕** on the right of a card removes that site: CatFlap asks first
 (*Cancel* is the default, so pressing Enter never deletes anything), offers to also
@@ -693,9 +694,10 @@ before removing it. With no sites yet, it shows a big **Add your first site** bu
     AdGuard's state; see [AdGuard Ad Blocking (Linux)](#adguard-ad-blocker-linux).
 - **Clicking it:**
   - **Left-click** shows or hides the window.
-  - **Right-click** lists your sites with their status. Click one to connect or
-    disconnect it; each shows a short status (*Connected*, *Not connected*,
-    *You're here*…). The menu also has **Add a site…**, **Open CatFlap**,
+  - **Right-click** lists your sites, then VPN services, then AdGuard, with their
+    status. Click one to connect or disconnect it (AdGuard: turn it on or off); each
+    shows a short status (*Connected*, *Not connected*, *You're here*…). The menu also
+    has **Add a site…**, **Add a VPN service…**, **Open CatFlap**,
     **Check for updates…** (it reads **Update to X.Y…** once a newer version is
     known) and **Quit**.
 - **Notifications** on connect, disconnect and failure, with the reason in plain words.
@@ -703,8 +705,35 @@ before removing it. With no sites yet, it shows a big **Add your first site** bu
 ### AdGuard Ad Blocking (Linux)
 
 CatFlap doesn't block ads itself. If you've installed **AdGuard for Linux** (the
-`adguard-cli` app from adguard.com, with your license activated), CatFlap gives it the
-tray controls the AdGuard Windows app has. Nothing appears if it isn't installed.
+`adguard-cli` app from adguard.com, with your license activated), CatFlap lists AdGuard
+**like any other connection**, and gives it the controls the AdGuard Windows app has.
+Nothing appears if it isn't installed.
+
+**Where it shows up:**
+
+| Place | What you see |
+|---|---|
+| Basic view | An **AdGuard Ad Blocking** card (after your sites and VPN services) with its shield and state. **Turn off / Turn on / Resume** works like Connect / Disconnect; **Pause ▾** (while protecting) pauses it for 5 min, 30 min, 1 hour or until you resume; **Update to X** appears in the card when an update is out; **⋯** opens the AdGuard menu |
+| Advanced view | An **AdGuard Ad Blocking** row in the Sites table, with **Turn off/on**, **Check HTTPS filtering…** and **AdGuard ▾** (the AdGuard menu); the details pane shows `adguard-cli status` |
+| Tray menu | Under *Ad blocking*: **AdGuard: <state> (Turn off)** (click to turn it on/off, like a site), **⬆ Update AdGuard to X…** when there's an update, and **AdGuard options ▸** (the AdGuard menu) |
+| Menu bar | An **AdGuard** menu (the AdGuard menu) |
+
+**The AdGuard menu** is the same everywhere:
+
+- **Turn off / Turn on / Resume AdGuard now**
+- **Pause:** *for 5 minutes / 30 minutes / 1 hour / until I resume*. CatFlap turns it back on
+  when the time is up (CatFlap must be running then). If AdGuard is started some other way
+  while paused, the pause is forgotten.
+- **Updates:** *Update AdGuard to X…* (or *Update AdGuard…*) and *Check for AdGuard and
+  filter updates*. The update runs in a terminal so you can see progress and type your
+  password if asked; AdGuard can't update while it's running, so CatFlap stops it, updates,
+  and starts it again. CatFlap also shows a notification once per new version.
+- **HTTPS filtering:** *Check HTTPS filtering…*, *Exclude an app from HTTPS filtering…*,
+  *Set up the HTTPS filtering certificate…* (`cert`, in a terminal).
+- **More:** *Show filter lists*, *Connect the AdGuard browser extension*
+  (`install-browser-integration`), *License information*, *Start AdGuard when the computer
+  starts…* (`install-service`), *Run AdGuard setup in a terminal…* (`configure`), and *Show
+  AdGuard's shield on the tray icon*.
 
 **The shield on the tray icon** (top-left; the VPN dot stays bottom-right):
 
@@ -716,27 +745,11 @@ tray controls the AdGuard Windows app has. Nothing appears if it isn't installed
 | White with a grey slash | Turned off |
 | None | Not installed, or the shield is turned off in Settings |
 
-Hovering the icon says the same in words (*AdGuard: Paused, 8 min left*).
-**Settings → AdGuard Ad Blocking → Show AdGuard's status on the tray icon** hides the shield.
+Hovering the icon says the same in words (*AdGuard: Paused, 8 min left*). *Show
+AdGuard's shield on the tray icon* in the AdGuard menu hides the shield.
 
-**Tray menu:**
-
-- **AdGuard Ad Blocking: <state>**: tick to turn protection on, untick to turn it off
-  (`adguard-cli start` / `stop`).
-- **Pause AdGuard ▸** *For 5 minutes / 30 minutes / 1 hour / Until I resume*: stops
-  protection and turns it back on when the time is up (CatFlap must be running then).
-  **Resume AdGuard now** ends a pause early. If AdGuard is started some other way while
-  paused, the pause is forgotten.
-- **Update AdGuard to X…**: appears when `adguard-cli` reports a newer version (CatFlap
-  also shows a notification, once per version). It runs in a terminal so you can see
-  progress and type your password if asked. AdGuard can't update while it's running, so
-  CatFlap stops it, updates, and starts it again.
-- **AdGuard ▸** *Check HTTPS filtering…*, *Exclude an app from HTTPS filtering…*,
-  *Show filter lists*, *Check for AdGuard and filter updates*, *Connect the AdGuard
-  browser extension* (`install-browser-integration`), *License information*
-  (`license`), and in a terminal: *Set up the HTTPS filtering certificate…* (`cert`),
-  *Start AdGuard when the computer starts…* (`install-service`), *Update AdGuard…*
-  (`update`), *Run AdGuard setup…* (`configure`). Last, *Show status on the tray icon*.
+AdGuard works together with sites and VPN services: it filters on this computer before
+traffic goes into any tunnel.
 
 Tested with AdGuard CLI 1.5.
 
@@ -749,7 +762,8 @@ open a terminal to run the command.
 running on the computer (its proxy answers, or it re-signs HTTPS), it pops up the one
 command to run, with **Copy** and **I've run it: Restart CatFlap**. Until it's allowed,
 CatFlap asks at every start (unless you tick *Don't ask again*), shows a red **!** shield
-on its tray icon, and the tray menu has **⚠ Let CatFlap control AdGuard…**. The command
+on its tray icon, and the AdGuard card, row and tray line say *CatFlap needs permission
+to control it* with an **Allow…** button. The command
 (it lets CatFlap run commands outside the sandbox; the RPM doesn't need it):
 
 ```bash

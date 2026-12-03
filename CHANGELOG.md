@@ -3,6 +3,21 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 3.0
+
+- **AdGuard is now listed like any other connection.** Basic view: an *AdGuard Ad Blocking*
+  card with **Turn off / Turn on / Resume** (like Connect / Disconnect), a **Pause ▾** button,
+  **Update to X** right in the card when an update is out, and **⋯** for everything else.
+  Advanced view: an AdGuard row in the Sites table with **AdGuard ▾**. Tray menu: one line
+  under *Ad blocking* that turns it on and off like a site, **⬆ Update AdGuard to X…** when
+  there's an update, and **AdGuard options ▸**. The window's menu bar has an **AdGuard** menu.
+- **One AdGuard menu, the same everywhere** (tray, card, Advanced view, menu bar), grouped
+  into *Pause*, *Updates*, *HTTPS filtering* and *More*. Every option from before is still
+  there; the separate *Settings → AdGuard Ad Blocking* menu, the checkbox toggle and the
+  nested *Pause AdGuard* / *AdGuard* tray submenus are gone.
+- Tray menu: sites, VPN services and AdGuard each have their own heading, and there's an
+  **Add a VPN service…** item.
+
 ## 2.9
 
 - **VPN services: Proton VPN, Private Internet Access, AirVPN, Mullvad and others.** *Add a
