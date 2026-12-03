@@ -78,7 +78,7 @@ from the UniFi UI and use `catflap import` instead. Every safety rule still appl
 
 ## Install
 
-Every version is published on the [releases page](https://github.com/samschultzponsys/vpn-catflap/releases)
+Every version is published on the [releases page](https://github.com/samschultzponsys/catflap/releases)
 as soon as it's ready. Each release has a Flatpak bundle (any Linux), an RPM (Fedora),
 a Python wheel (pipx/pip, e.g. Debian and Ubuntu) and a Windows installer.
 
@@ -98,7 +98,7 @@ flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/fl
 ```
 
 ```bash
-curl -L -o ~/Downloads/catflap-<version>.flatpak https://github.com/samschultzponsys/vpn-catflap/releases/download/v<version>/catflap-<version>.flatpak
+curl -L -o ~/Downloads/catflap-<version>.flatpak https://github.com/samschultzponsys/catflap/releases/download/v<version>/catflap-<version>.flatpak
 ```
 
 ```bash
@@ -123,7 +123,7 @@ flatpak install --user -y flathub org.kde.Sdk//6.11 io.qt.PySide.BaseApp//6.11
 ```
 
 ```bash
-git clone https://github.com/samschultzponsys/vpn-catflap && cd vpn-catflap
+git clone https://github.com/samschultzponsys/catflap && cd catflap
 ```
 
 ```bash
@@ -158,7 +158,7 @@ an RPM/pip install, so use **Export/Import** to move between them.
 ### Fedora: RPM
 
 ```bash
-sudo dnf install https://github.com/samschultzponsys/vpn-catflap/releases/download/v<version>/catflap-<version>-1.noarch.rpm
+sudo dnf install https://github.com/samschultzponsys/catflap/releases/download/v<version>/catflap-<version>-1.noarch.rpm
 ```
 
 The RPM also installs PySide6 (for the tray) and wireguard-tools as recommended packages.
@@ -172,13 +172,13 @@ sudo apt install network-manager python3-keyring python3-cryptography python3-py
 ```
 
 ```bash
-pipx install --system-site-packages https://github.com/samschultzponsys/vpn-catflap/releases/download/v<version>/catflap-<version>-py3-none-any.whl
+pipx install --system-site-packages https://github.com/samschultzponsys/catflap/releases/download/v<version>/catflap-<version>-py3-none-any.whl
 ```
 
 ### Windows 10/11
 
 1. Download `catflap-<version>-setup.exe` from the
-   [releases page](https://github.com/samschultzponsys/vpn-catflap/releases) and run it.
+   [releases page](https://github.com/samschultzponsys/catflap/releases) and run it.
    It installs for your user only, so no administrator rights are needed for CatFlap
    itself.
 2. The **Select Components** page shows what gets installed:
@@ -223,7 +223,7 @@ pipx install --system-site-packages https://github.com/samschultzponsys/vpn-catf
 **From source:**
 
 ```bash
-git clone https://github.com/samschultzponsys/vpn-catflap && cd vpn-catflap
+git clone https://github.com/samschultzponsys/catflap && cd catflap
 ```
 
 ```bash

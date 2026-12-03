@@ -32,7 +32,7 @@ catflap = "catflap.cli:main"
 catflap-tray = "catflap.tray:main"
 
 [project.urls]
-Homepage = "https://github.com/samschultzponsys/vpn-catflap"
+Homepage = "https://github.com/samschultzponsys/catflap"
 
 [tool.setuptools]
 packages = ["catflap", "catflap.drivers", "catflap.platform"]

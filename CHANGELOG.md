@@ -3,6 +3,13 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 3.1
+
+- **Fixed: the update check looked in the wrong place.** It asked GitHub about the
+  repository's old name (`vpn-catflap`), so it only found new versions if GitHub forwarded the
+  old name. It now asks `samschultzponsys/catflap` directly. Links in the app, README and
+  packages point there too.
+
 ## 3.0
 
 - **AdGuard is now listed like any other connection.** Basic view: an *AdGuard Ad Blocking*

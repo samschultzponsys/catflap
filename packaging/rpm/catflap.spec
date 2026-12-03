@@ -1,9 +1,9 @@
 Name:           catflap
-Version:        3.0
+Version:        3.1
 Release:        1%{?dist}
 Summary:        Safe one-click WireGuard remote access to your sites
 License:        Apache-2.0
-URL:            https://github.com/samschultzponsys/vpn-catflap
+URL:            https://github.com/samschultzponsys/catflap
 Source0:        %{name}-%{version}.tar.gz
 BuildArch:      noarch
 

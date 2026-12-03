@@ -39,7 +39,7 @@ from typing import Any, Callable
 
 from . import version as _v
 
-REPO = "samschultzponsys/vpn-catflap"
+REPO = "samschultzponsys/catflap"
 FLATPAK_ID = "io.github.samschultzponsys.CatFlap"
 CHECK_INTERVAL = 24 * 3600
 
