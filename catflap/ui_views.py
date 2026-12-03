@@ -25,6 +25,10 @@ def _vendor_name(v: str) -> str:
     return DRIVERS[v].display_name if v in DRIVERS else v
 
 
+def _tunnel_name(p: Profile) -> str:
+    return "OpenVPN" if p.tunnel == "openvpn" else "WireGuard"
+
+
 class SiteCard(_Base):
     def __init__(self, view: "BasicView"):
         super().__init__()
@@ -69,7 +73,11 @@ class SiteCard(_Base):
         self.dot.setPixmap(dot_pixmap(p.color or GREY, active, 22))
         self.title.setText(p.display)
         text, color = status_text(st, err, busy)
-        self.status.setText(f"<span style='color:{color}'>{text}</span>")
+        kind = ""
+        if p.is_vpn:
+            kind = ("<span style='color:palette(placeholder-text)'>VPN service"
+                    + (" · all internet traffic" if active else "") + "</span> · ")
+        self.status.setText(f"{kind}<span style='color:{color}'>{text}</span>")
         self.button.setText("Disconnect" if active else "Connect")
         self.button.setEnabled(not busy)
         self.button.setDefault(not active)
@@ -83,6 +91,7 @@ class BasicView(_Base):
     addSiteRequested = QtCore.Signal() if QtCore else None
     switchRequested = QtCore.Signal() if QtCore else None
     removeRequested = QtCore.Signal(str) if QtCore else None
+    addVpnRequested = QtCore.Signal() if QtCore else None
 
     def __init__(self):
         super().__init__()
@@ -100,8 +109,8 @@ class BasicView(_Base):
         f.setBold(True)
         head.setFont(f)
         outer.addWidget(head)
-        self.hint = QtWidgets.QLabel("Click <b>Connect</b> to reach a site. Your normal internet "
-                                     "keeps working while you're connected.")
+        self.hint = QtWidgets.QLabel("Click <b>Connect</b> to reach a site. Sites and a VPN "
+                                     "service can be on at the same time.")
         self.hint.setWordWrap(True)
         outer.addWidget(self.hint)
 
@@ -150,6 +159,12 @@ class BasicView(_Base):
         self.add_btn.setMinimumHeight(40)
         self.add_btn.clicked.connect(self.addSiteRequested.emit)
         bottom.addWidget(self.add_btn)
+        self.add_vpn_btn = QtWidgets.QPushButton("＋  Add a VPN service")
+        self.add_vpn_btn.setMinimumHeight(40)
+        self.add_vpn_btn.setToolTip("Proton VPN, PIA, AirVPN, Mullvad… from their WireGuard or "
+                                    "OpenVPN file")
+        self.add_vpn_btn.clicked.connect(self.addVpnRequested.emit)
+        bottom.addWidget(self.add_vpn_btn)
         bottom.addStretch(1)
         switch = QtWidgets.QPushButton("Advanced view")
         switch.setFlat(True)
@@ -292,7 +307,22 @@ class AdvancedView(_Base):
             self.details.setHtml("<i>Select a site to see its details.</i>")
             return
         st = self._status.get(n)
-        rows = [("Name (for the command line)", p.name), ("Interface", p.ifname),
+        if p.is_vpn:
+            rows = [("Name (for the command line)", p.name), ("Type", f"VPN service, {_tunnel_name(p)}"),
+                    ("Provider", p.provider or "–"), ("Interface", p.ifname),
+                    ("Server", f"{p.endpoint_host}:{p.endpoint_port}"),
+                    ("Tunnel address", ", ".join(p.addresses) or "assigned by the server"),
+                    ("Carries", "all internet traffic; sites go around it"),
+                    ("DNS", ("the provider's" + (f" ({', '.join(p.dns_servers)})" if p.dns_servers else ""))
+                     if p.vpn_dns else "your normal DNS")]
+            if p.ovpn_username:
+                rows.append(("Username", p.ovpn_username))
+        else:
+            rows = self._site_rows(p)
+        self._render_details(n, p, st, rows)
+
+    def _site_rows(self, p: Profile) -> list[tuple[str, str]]:
+        return [("Name (for the command line)", p.name), ("Interface", p.ifname),
                 ("Vendor", _vendor_name(p.vendor)), ("Gateway", p.gateway or "imported .conf"),
                 ("Site", p.site_name or "–"), ("Endpoint", f"{p.endpoint_host}:{p.endpoint_port}"),
                 ("Tunnel address", ", ".join(p.addresses)), ("VPN subnet", p.vpn_subnet or "–"),
@@ -300,6 +330,8 @@ class AdvancedView(_Base):
                 ("Split DNS", f"{p.dns_domain} via {', '.join(p.dns_servers)}" if p.dns_domain else "off"),
                 ("Device / client id", f"{p.device or '–'} / {p.client_id or '–'}"),
                 ("Gateway WAN IP", p.wan_ip or "–")]
+
+    def _render_details(self, n: str, p: Profile, st: Any, rows: list[tuple[str, str]]) -> None:
         if st and st.active:
             rows.append(("Traffic", f"received {st.rx_bytes or 0} B, sent {st.tx_bytes or 0} B"))
         html = "<table>" + "".join(f"<tr><td><b>{k}</b>&nbsp;&nbsp;</td><td>{v}</td></tr>"
@@ -330,10 +362,13 @@ class AdvancedView(_Base):
             it = QtWidgets.QTableWidgetItem(p.display)
             it.setData(Qt.UserRole, name)
             self.sites.setItem(r, 1, it)
-            self.sites.setItem(r, 2, QtWidgets.QTableWidgetItem(f"{p.gateway or 'imported'} ({_vendor_name(p.vendor)})"))
+            where = (f"VPN service ({p.provider or 'provider'}, {_tunnel_name(p)})" if p.is_vpn
+                     else f"{p.gateway or 'imported'} ({_vendor_name(p.vendor)})")
+            self.sites.setItem(r, 2, QtWidgets.QTableWidgetItem(where))
             self.sites.setItem(r, 3, QtWidgets.QTableWidgetItem(status_text(st, errors.get(name), name in busy)[0]))
             self.sites.setItem(r, 4, QtWidgets.QTableWidgetItem(p.ifname))
-            self.sites.setItem(r, 5, QtWidgets.QTableWidgetItem(", ".join(p.routes)))
+            self.sites.setItem(r, 5, QtWidgets.QTableWidgetItem(
+                "all internet traffic" if p.is_vpn else ", ".join(p.routes)))
             self.sites.setItem(r, 6, QtWidgets.QTableWidgetItem(f"{p.endpoint_host}:{p.endpoint_port}"))
             if name == sel:
                 self.sites.selectRow(r)
@@ -368,10 +403,15 @@ def demo_data() -> dict[str, Any]:
     cabin = Profile(name="cabin", label="Cabin", ifname="cf-cabin", vendor="omada",
                     addresses=["10.250.3.2/32"], peer_public_key="", endpoint_host="cabin.example.org",
                     endpoint_port=51820, routes=["192.168.50.0/24"], color="#F97316")
+    proton = Profile(name="proton-vpn", label="Proton VPN", ifname="cf-proton-vpn", vendor="generic",
+                     addresses=["10.2.0.2/32"], peer_public_key="", endpoint_host="185.159.157.1",
+                     endpoint_port=51820, routes=["0.0.0.0/0"], color="#8B5CF6", kind="vpn",
+                     provider="Proton VPN", dns_servers=["10.2.0.1"])
     return {
-        "profiles": {"home": home, "office": office, "cabin": cabin},
+        "profiles": {"home": home, "office": office, "cabin": cabin, "proton-vpn": proton},
         "status": {"home": TunnelStatus(active=True, rx_bytes=48211, tx_bytes=10233),
-                   "office": TunnelStatus(active=False), "cabin": TunnelStatus(active=False)},
+                   "office": TunnelStatus(active=False), "cabin": TunnelStatus(active=False),
+                   "proton-vpn": TunnelStatus(active=True, rx_bytes=1048211, tx_bytes=90233)},
         "errors": {}, "busy": set(),
         "gateways": {"home-udm": {"vendor": "unifi", "url": "https://192.168.1.1"},
                      "office-ucg": {"vendor": "unifi", "url": "https://10.0.10.1"}},

@@ -3,6 +3,24 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 2.9
+
+- **VPN services: Proton VPN, Private Internet Access, AirVPN, Mullvad and others.** *Add a
+  VPN service* (Basic view, File menu, or the site guide) takes the provider's WireGuard
+  `.conf` (Linux and Windows) or OpenVPN `.ovpn` (Linux, through NetworkManager's OpenVPN
+  plugin) and shows every setting in the file before anything is created, with username and
+  password boxes when the OpenVPN file needs a login. It carries all internet traffic, uses
+  the provider's DNS (or, if you untick it, your own, e.g. AdGuard Home or Pi-hole), and
+  never connects by itself. Command line: `catflap vpn-add FILE`.
+- **Sites keep working while a VPN service is on.** On Linux the VPN's default route goes
+  into its own routing table with policy rules, and CatFlap's tunnels mark their own packets
+  so they skip it: a site's tunnel goes straight to the site's router, and the local network
+  and sites' routes still win. On Windows the VPN uses two half routes, so WireGuard keeps
+  binding each site's tunnel to the real internet connection. Site split DNS and AdGuard
+  keep working. Existing sites are re-created once (no prompts on Linux) the next time they
+  connect, to add the packet mark.
+- Only one VPN service at a time: connecting a second offers to switch.
+
 ## 2.8
 
 - **Remove a site from the Basic view.** Each card has a red **✕**. It asks before removing

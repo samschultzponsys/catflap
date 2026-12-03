@@ -86,12 +86,14 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
         self.basic.switchRequested.connect(lambda: self.set_mode("advanced"))
         self.advanced.switchRequested.connect(lambda: self.set_mode("basic"))
         self.basic.removeRequested.connect(self.remove_site)
+        self.basic.addVpnRequested.connect(self.app.add_vpn)
         self.advanced.addGatewayRequested.connect(self.app.add_gateway)
         self.advanced.action.connect(self.on_action)
 
         mb = self.menuBar()
         fm = mb.addMenu("&File")
         fm.addAction("Add a site…", self.app.add_site)
+        fm.addAction("Add a VPN service (Proton VPN, PIA, AirVPN…)…", self.app.add_vpn)
         fm.addAction("Add a gateway…", self.app.add_gateway)
         fm.addSeparator()
         fm.addAction("Export everything (to move to another computer)…", self.export)
@@ -212,6 +214,15 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
     def edit_site(self, name: str) -> None:
         m = self.app.m
         p = m.store.profile(name)
+        if p.is_vpn:
+            label, ok = QtWidgets.QInputDialog.getText(
+                self, "Edit VPN service", "Name (a VPN service always carries all internet "
+                "traffic; to change server, add the new file and remove this one):",
+                text=p.display)
+            if ok and label.strip():
+                m.update_profile(name, label=label.strip())
+                self.app.poll()
+            return
         dlg = EditSiteDialog(self, p)
         if not self.app.run_dialog(dlg):
             return
@@ -952,6 +963,17 @@ class TrayApp(QtCore.QObject if QtCore else object):
             if wiz.connect_after:
                 self.toggle(name)
 
+    def add_vpn(self) -> None:
+        from .ui_wizards import SiteWizard
+        self.show_window()
+        wiz = SiteWizard(self.m, self.window, start_vpn=True)
+        if self.run_dialog(wiz) and wiz.result is not None:
+            name = wiz.result.profile.name
+            self.profiles = self.m.store.profiles()
+            self._render()
+            if wiz.connect_after:
+                self.toggle(name)
+
     def add_gateway(self) -> None:
         from .ui_wizards import GatewayWizard
         self.show_window()
@@ -1017,9 +1039,15 @@ class TrayApp(QtCore.QObject if QtCore else object):
         others = sorted({f.other for f in errors if f.other})
         names = ", ".join(self.profiles[o].display if o in self.profiles else o for o in others)
         box = QtWidgets.QMessageBox(self.window)
-        box.setWindowTitle("Switch sites?")
-        box.setText(f"{label} and {names} use the same addresses, so only one of them can be "
-                    "connected at a time.")
+        me = self.profiles.get(name)
+        if me is not None and me.is_vpn:
+            box.setWindowTitle("Switch VPN service?")
+            box.setText(f"{names} is on. Only one VPN service can carry your internet at a time "
+                        "(your sites keep working with either).")
+        else:
+            box.setWindowTitle("Switch sites?")
+            box.setText(f"{label} and {names} use the same addresses, so only one of them can be "
+                        "connected at a time.")
         box.setInformativeText(f"Disconnect {names} and connect {label}?")
         switch = box.addButton(f"Switch to {label}", QtWidgets.QMessageBox.AcceptRole)
         box.addButton(QtWidgets.QMessageBox.Cancel)

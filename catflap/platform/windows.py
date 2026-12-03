@@ -341,6 +341,12 @@ class WindowsBackend(Backend):
 
     def install(self, profile: Profile, cfg: PeerConfig) -> str:
         self._require_wireguard()
+        if profile.is_vpn:
+            # 0.0.0.0/1 + 128.0.0.0/1, not /0: every other tunnel keeps binding to the real
+            # default route, so sites go around the VPN service (see catflap/vpn.py).
+            from dataclasses import replace
+            from ..vpn import windows_routes
+            cfg = replace(cfg, allowed_ips=windows_routes(cfg.allowed_ips))
         path = self._write_conf(profile, cfg)
         if self._needs_setup(profile):
             self._setup_service(profile, path)

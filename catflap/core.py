@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from . import bundle, checks, keys, netutil, safety
+from . import bundle, checks, keys, netutil, safety, vpn, wgconf
 from .drivers import DriverError, GatewayConfig, NotSupported, get_driver_class
 from .drivers.base import Driver
 from .model import PALETTE, Network, PeerConfig, Profile, Site
@@ -22,11 +22,50 @@ from .secrets import SecretStore, gateway_key, profile_key
 from .store import Store
 
 GATEWAY_SECRETS = ("api_key", "password")
-PROFILE_SECRETS = ("private_key", "preshared_key")
+PROFILE_SECRETS = ("private_key", "preshared_key", "ovpn_config", "ovpn_password")
 
 
 class CatflapError(RuntimeError):
     pass
+
+
+@dataclass
+class VpnFile:
+    """A VPN service's config file, read and checked (what the wizard shows)."""
+    path: str
+    tunnel: str                      # vpn.WIREGUARD or vpn.OPENVPN
+    config: Any                      # PeerConfig or vpn.OvpnConfig
+    provider: str
+    summary: list[tuple[str, str]]
+
+    @property
+    def needs_login(self) -> bool:
+        return self.tunnel == vpn.OPENVPN and self.config.needs_login
+
+
+def read_vpn_file(path: str | Path) -> VpnFile:
+    """Read a VPN provider's WireGuard (.conf) or OpenVPN (.ovpn) file."""
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise CatflapError(f"couldn't read {path.name}: {e}") from None
+    try:
+        kind = vpn.detect_type(text)
+        if kind == vpn.WIREGUARD:
+            cfg: Any = wgconf.parse_text(text)
+            if not keys.is_valid_key(cfg.private_key) or not keys.is_valid_key(cfg.peer_public_key):
+                raise CatflapError("the WireGuard file has an invalid PrivateKey or PublicKey")
+            host, summary = cfg.endpoint_host, vpn.wg_summary(cfg)
+        else:
+            cfg = vpn.parse_ovpn(text, path.parent)
+            host, summary = cfg.remotes[0].host, vpn.ovpn_summary(cfg)
+    except (vpn.VpnFileError, wgconf.ConfError) as e:
+        raise CatflapError(str(e)) from None
+    provider = vpn.guess_provider(path.name, host, text[:2000])
+    if provider:
+        summary.insert(1, ("Provider", provider))
+    return VpnFile(str(path), kind, cfg, provider, summary)
 
 
 @dataclass
@@ -180,7 +219,8 @@ class Manager:
                           peer_public_key=p.peer_public_key, endpoint_host=p.endpoint_host,
                           endpoint_port=p.endpoint_port, allowed_ips=p.routes,
                           preshared_key=self.secrets.get(profile_key(p.name, "preshared_key")),
-                          keepalive=p.keepalive, mtu=p.mtu)
+                          keepalive=p.keepalive, mtu=p.mtu,
+                          dns=list(p.dns_servers) if p.is_vpn else [])
 
     def _finalize(self, p: Profile, cfg: PeerConfig, install: bool) -> Profile:
         """Store secrets + profile and install the OS connection."""
@@ -192,8 +232,28 @@ class Manager:
         if install:
             p.backend_id = self.backend.install(p, cfg)
             p.installed_routes = list(cfg.allowed_ips)
+            p.installed_mark = self.backend.fwmark
         self.store.put_profile(p)
         self._hide_entry(p)
+        self.store.save()
+        return p
+
+    def _install_vpn(self, p: Profile) -> Profile:
+        """(Re)create a VPN service's OS connection from the stored profile and secrets."""
+        if p.tunnel == vpn.OPENVPN:
+            text = self.secrets.get(profile_key(p.name, "ovpn_config"))
+            if not text:
+                raise CatflapError(f"the OpenVPN settings for '{p.display}' are missing from the "
+                                   f"keyring ({self.secrets.backend_name}); add it again")
+            p.backend_id = self.backend.install_openvpn(
+                p, text, self.secrets.get(profile_key(p.name, "ovpn_password")))
+            p.installed_routes = list(p.routes)
+        else:
+            res = safety.make_safe_vpn(self._peer_config(p), p.vpn_dns)
+            p.backend_id = self.backend.install(p, res.config)
+            p.installed_routes = res.config.allowed_ips
+        p.installed_mark = self.backend.fwmark
+        self.store.put_profile(p)
         self.store.save()
         return p
 
@@ -453,6 +513,85 @@ class Manager:
         msgs = [f"Removed/fixed: {r}" for r in res.removed] + res.warnings
         return Outcome(True, profile=p, messages=msgs)
 
+    # ================================================================ VPN services
+    def import_vpn(self, path: str | Path, name: str, label: str | None = None,
+                   color: str | None = None, username: str | None = None,
+                   password: str | None = None, use_vpn_dns: bool = True,
+                   replace: bool = False, install: bool = True,
+                   vpn_file: VpnFile | None = None) -> Outcome:
+        """Add a VPN service (Proton VPN, PIA, AirVPN...) from its WireGuard or OpenVPN file.
+
+        Unlike a site it carries all internet traffic, and it runs alongside any
+        connected sites, which keep going straight to their routers (see vpn.py).
+        """
+        existing = self._check_new_name(name, replace)
+        vf = vpn_file or read_vpn_file(path)
+        msgs: list[str] = []
+        common = dict(name=name, vendor="generic", kind="vpn", tunnel=vf.tunnel,
+                      provider=vf.provider, vpn_dns=use_vpn_dns, created=_now(),
+                      color=color or self._next_color(), label=label or vf.provider or "",
+                      device=default_device_name(),
+                      ifname=netutil.unique_ifname(name, self._taken_ifnames(name)))
+        if vf.tunnel == vpn.WIREGUARD:
+            cfg: PeerConfig = vf.config
+            my_pub = keys.public_from_private(cfg.private_key)
+            for other in self.store.profiles().values():
+                opriv = self.secrets.get(profile_key(other.name, "private_key"))
+                if other.name != name and opriv and keys.public_from_private(opriv) == my_pub:
+                    raise CatflapError(f"this key is already used by '{other.display}'. Each "
+                                       "device needs its own key: create another WireGuard file "
+                                       "in your VPN account.")
+            res = safety.make_safe_vpn(cfg, use_vpn_dns)
+            dns4 = [d for d in res.config.dns if ":" not in d]
+            p = Profile(addresses=res.config.addresses, peer_public_key=cfg.peer_public_key,
+                        endpoint_host=cfg.endpoint_host, endpoint_port=cfg.endpoint_port,
+                        routes=res.config.allowed_ips, dns_servers=res.config.dns,
+                        ping_target=dns4[0] if dns4 else vpn.FALLBACK_PING,
+                        has_psk=bool(cfg.preshared_key), mtu=cfg.mtu, warnings=res.warnings,
+                        **common)
+            msgs += [f"Removed/fixed: {r}" for r in res.removed] + res.warnings
+        else:
+            ocfg: vpn.OvpnConfig = vf.config
+            user = (username if username is not None else ocfg.username).strip()
+            pw = password if password is not None else ocfg.password
+            if ocfg.needs_login and not (user and pw):
+                raise CatflapError("this OpenVPN file needs your VPN username and password (for "
+                                   "most providers these are special VPN credentials from your "
+                                   "account page, not your website login)")
+            r0 = ocfg.remotes[0]
+            p = Profile(addresses=[], peer_public_key="", endpoint_host=r0.host,
+                        endpoint_port=r0.port, routes=["0.0.0.0/0"],
+                        ping_target=vpn.FALLBACK_PING, ovpn_username=user, **common)
+            if ocfg.ignored:
+                msgs.append("Ignored (would run programs on this computer): "
+                            + ", ".join(sorted(set(ocfg.ignored))))
+        if existing:
+            self._teardown(existing, revoke=False)
+        if vf.tunnel == vpn.WIREGUARD:
+            self.secrets.set(profile_key(name, "private_key"), vf.config.private_key)
+            if vf.config.preshared_key:
+                self.secrets.set(profile_key(name, "preshared_key"), vf.config.preshared_key)
+        else:
+            self.secrets.set(profile_key(name, "ovpn_config"), vpn.render_ovpn(vf.config))
+            if pw:
+                self.secrets.set(profile_key(name, "ovpn_password"), pw)
+        self.store.put_profile(p)
+        self.store.save()
+        if install:
+            try:
+                p = self._install_vpn(p)
+            except Exception:
+                self._forget(name)
+                raise
+        self._hide_entry(p)
+        return Outcome(True, profile=p, messages=msgs)
+
+    def _forget(self, name: str) -> None:
+        for s in PROFILE_SECRETS:
+            self.secrets.delete(profile_key(name, s))
+        self.store.remove_profile(name)
+        self.store.save()
+
     # ================================================================ edit / apply
     def update_profile(self, name: str, endpoint: str | None = None,
                        routes: list[str] | None = None, color: str | None = None,
@@ -460,6 +599,18 @@ class Manager:
                        clear_dns: bool = False, ping_target: str | None = None,
                        label: str | None = None) -> Profile:
         p = self.store.profile(name)
+        if p.is_vpn:
+            # A VPN service always carries everything; only these can change.
+            if color:
+                p.color = color
+            if label is not None:
+                p.label = label
+            if endpoint and p.tunnel == vpn.WIREGUARD:
+                p.endpoint_host = endpoint
+                return self.apply(p)
+            self.store.put_profile(p)
+            self.store.save()
+            return p
         cfg = self._peer_config(p)
         if endpoint:
             p.endpoint_host = endpoint
@@ -487,12 +638,17 @@ class Manager:
         """(Re)create the OS connection from the stored profile. Idempotent."""
         if isinstance(p, str):
             p = self.store.profile(p)
+        if p.is_vpn:
+            p = self._install_vpn(p)
+            self._hide_entry(p)
+            return p
         cfg = self._peer_config(p)
         cfg.allowed_ips = p.routes
         cfg.endpoint_host = p.endpoint_host
         res = safety.make_safe(cfg, p.routes)
         p.backend_id = self.backend.install(p, res.config)
         p.installed_routes = res.config.allowed_ips
+        p.installed_mark = self.backend.fwmark
         self.store.put_profile(p)
         self.store.save()
         self._hide_entry(p)
@@ -536,6 +692,13 @@ class Manager:
             findings = self.preflight(name)
         if checks.has_errors(findings) and not force:
             return Outcome(False, findings, p)
+        mark = self.backend.fwmark
+        if p.is_vpn:
+            if not p.backend_id or p.installed_mark != mark:
+                p = self._install_vpn(p)
+            self.backend.up(p)
+            self.backend.wait_active(p, 30 if p.tunnel == vpn.OPENVPN else 10)
+            return self._after_up(p, findings, keep_on_failure, excluded=[])
         # Same addresses here as at the site? Route around the local router (#8).
         routes, excluded = checks.conflict_safe_routes(p.routes, self.backend.local_network(), p.ifname)
         # Single addresses another connected site already routes (e.g. both sites' VPN
@@ -546,10 +709,16 @@ class Manager:
         if shared:
             routes = [r for r in routes if r not in shared]
             excluded = sorted(set(excluded) | {r.split("/")[0] for r in shared})
-        if not p.backend_id or routes != (p.installed_routes or p.routes):
+        # Also re-created when it was made before CatFlap marked its tunnels' packets
+        # (so they bypass a VPN service).
+        if not p.backend_id or routes != (p.installed_routes or p.routes) or p.installed_mark != mark:
             p = self._install_routes(p, routes)     # also re-creates a hidden entry
         self.backend.up(p)
         self.backend.wait_active(p, 10)
+        return self._after_up(p, findings, keep_on_failure, excluded)
+
+    def _after_up(self, p: Profile, findings: list[checks.Finding], keep_on_failure: bool,
+                  excluded: list[str]) -> Outcome:
         target = p.ping_target if p.ping_target not in excluded else None
         h = checks.health(replace(p, ping_target=target), self.backend,
                           wait=float(self.store.settings().get("health_wait", 8)))
@@ -566,6 +735,7 @@ class Manager:
         res = safety.make_safe(cfg, routes)
         p.backend_id = self.backend.install(p, res.config)
         p.installed_routes = res.config.allowed_ips
+        p.installed_mark = self.backend.fwmark
         self.store.put_profile(p)
         self.store.save()
         return p
@@ -607,10 +777,9 @@ class Manager:
             msgs = self._teardown(p, revoke)
         except (DriverError, NotSupported) as e:
             raise CatflapError(f"revoking on the gateway failed: {e}. Nothing was removed.") from e
-        for s in PROFILE_SECRETS:
-            self.secrets.delete(profile_key(name, s))
-        self.store.remove_profile(name)
-        self.store.save()
+        if p.tunnel == vpn.OPENVPN:
+            vpn.remove_cert_files(name)
+        self._forget(name)
         return msgs + [f"Removed profile '{name}'."]
 
     # ================================================================ export / import

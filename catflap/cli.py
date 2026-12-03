@@ -294,6 +294,36 @@ def cmd_import(m: Manager, a, out: Out) -> int:
     return _report_created(res, out)
 
 
+def cmd_vpn_add(m: Manager, a, out: Out) -> int:
+    from .core import read_vpn_file
+    vf = read_vpn_file(a.file)
+    for k, v in vf.summary:
+        out.say(f"  {k}: {v}")
+    password = None
+    if vf.needs_login:
+        if a.password_stdin:
+            password = sys.stdin.readline().rstrip("\n")
+        elif os.environ.get("CATFLAP_VPN_PASSWORD"):
+            password = os.environ["CATFLAP_VPN_PASSWORD"]
+        elif vf.config.password:
+            password = vf.config.password
+        elif sys.stdin.isatty():
+            password = getpass.getpass("VPN password: ")
+    label = a.label or vf.provider or a.name or "VPN"
+    name = a.name or m.unique_profile_name(label)
+    res = m.import_vpn(a.file, name, label=label, color=a.color, username=a.username,
+                       password=password, use_vpn_dns=not a.own_dns, replace=a.replace,
+                       install=not a.no_install, vpn_file=vf)
+    p = res.profile
+    for msg in res.messages:
+        out.say(f"  - {msg}")
+    out.say(f"VPN service '{p.display}' ready ({p.name}, {p.tunnel}). Sites keep working "
+            f"alongside it. Turn it on with: catflap up {p.name}")
+    out.put("profile", p.to_dict())
+    out.put("messages", res.messages)
+    return EXIT_OK
+
+
 def _report_created(res, out: Out) -> int:
     p = res.profile
     for msg in res.messages:
@@ -323,13 +353,15 @@ def cmd_list(m: Manager, a, out: Out) -> int:
         out.say("No sites yet. Use 'catflap provision' or 'catflap import'.")
     by_gw: dict[str, list] = {}
     for p in profiles.values():
-        by_gw.setdefault(f"{p.gateway or 'imported'} ({p.vendor})", []).append(p)
+        group = ("VPN services" if p.is_vpn else f"{p.gateway or 'imported'} ({p.vendor})")
+        by_gw.setdefault(group, []).append(p)
     for gw, ps in sorted(by_gw.items()):
         out.say(gw)
         for p in ps:
             st = stat[p.name]
             state = "connected" if st and st.active else "disconnected"
-            out.say(f"  {p.name:<16} {state:<13} {p.ifname:<15} {', '.join(p.routes)}")
+            routes = f"all internet traffic ({p.tunnel})" if p.is_vpn else ", ".join(p.routes)
+            out.say(f"  {p.name:<16} {state:<13} {p.ifname:<15} {routes}")
     return EXIT_OK
 
 
@@ -612,6 +644,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--network", action="append", help="site network to route (needs --gateway)")
     common_new(p)
     p.set_defaults(fn=cmd_import)
+
+    p = sub.add_parser("vpn-add", help="add a VPN service (Proton VPN, PIA, AirVPN, Mullvad...) "
+                                       "from its WireGuard .conf or OpenVPN .ovpn file")
+    p.add_argument("file")
+    p.add_argument("name", nargs="?", help="CLI name (default: from the provider's name)")
+    p.add_argument("--label", help="display name, e.g. 'Proton VPN'")
+    p.add_argument("--username", help="OpenVPN login (if the file asks for one)")
+    p.add_argument("--password-stdin", action="store_true",
+                   help="read the OpenVPN password from stdin (or set CATFLAP_VPN_PASSWORD)")
+    p.add_argument("--own-dns", action="store_true",
+                   help="keep your normal DNS (AdGuard Home, Pi-hole...) instead of the provider's")
+    p.add_argument("--color")
+    p.add_argument("--replace", action="store_true")
+    p.add_argument("--no-install", action="store_true", help="save it without creating the OS connection")
+    p.set_defaults(fn=cmd_vpn_add)
 
     p = sub.add_parser("list", help="list site profiles grouped by gateway")
     p.set_defaults(fn=cmd_list)

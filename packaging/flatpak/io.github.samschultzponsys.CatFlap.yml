@@ -32,6 +32,9 @@ finish-args:
   # "Start at login" and downloaded .conf files / update bundles
   - --filesystem=xdg-config/autostart:create
   - --filesystem=xdg-download
+  # VPN services over OpenVPN: their certificates, where NetworkManager-openvpn (and
+  # SELinux on Fedora) lets OpenVPN read them
+  - --filesystem=~/.cert/catflap:create
 modules:
   - python-deps.json
 

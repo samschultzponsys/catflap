@@ -118,10 +118,23 @@ class Profile:
     color: str = ""                  # tray color for this connection, "#RRGGBB"
     label: str = ""                  # friendly display name, e.g. "Ponsys Office"
     installed_routes: list[str] = field(default_factory=list)  # routes in the OS connection now
+    # "site": split tunnel to a place (the default). "vpn": a VPN service (Proton, PIA,
+    # AirVPN...) that carries all internet traffic, alongside any connected sites.
+    kind: str = "site"
+    tunnel: str = "wireguard"        # "wireguard" or "openvpn" (VPN services only)
+    provider: str = ""               # e.g. "Proton VPN", when CatFlap can tell
+    vpn_dns: bool = True             # VPN services: use the provider's DNS servers
+    ovpn_username: str = ""          # OpenVPN: login name (the password is in the keyring)
+    installed_mark: int = 0          # fwmark the OS connection was created with (Linux)
 
     @property
     def display(self) -> str:
         return self.label or self.name
+
+    @property
+    def is_vpn(self) -> bool:
+        """A VPN service carrying all internet traffic (not a split-tunnel site)."""
+        return self.kind == "vpn"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -103,6 +103,15 @@ def preflight(profile: Profile, local: LocalNetwork, others: dict[str, tuple[Pro
               resolver: Resolver = resolve, my_public_ip: Callable[[], str | None] | None = None,
               reachable: Callable[[str], bool] | None = None) -> list[Finding]:
     """``others`` maps profile name -> (profile, is_active)."""
+    if profile.is_vpn:
+        return preflight_vpn(profile, others, resolver)
+    # A VPN service's catch-all routes (0.0.0.0/0, or 0.0.0.0/1 + 128.0.0.0/1 on Windows)
+    # overlap everything; sites are routed around them, so they're never a clash.
+    vpn_devs = {o.ifname for o, _ in others.values() if o.is_vpn}
+    others = {n: v for n, v in others.items() if not v[0].is_vpn}
+    local = LocalNetwork(routes=[r for r in local.routes if r.dev not in vpn_devs
+                                 and not 0 < netutil.net(r.dest).prefixlen < 8],
+                         addresses=[a for a in local.addresses if a.dev not in vpn_devs])
     out: list[Finding] = []
 
     # -- endpoint (#9) ---------------------------------------------------------
@@ -241,11 +250,40 @@ def preflight(profile: Profile, local: LocalNetwork, others: dict[str, tuple[Pro
     return out
 
 
+def preflight_vpn(profile: Profile, others: dict[str, tuple[Profile, bool]],
+                  resolver: Resolver = resolve) -> list[Finding]:
+    """Checks before connecting a VPN service (all internet traffic)."""
+    out: list[Finding] = []
+    if not netutil.is_ip(profile.endpoint_host):
+        try:
+            resolver(profile.endpoint_host)
+        except OSError as e:
+            out.append(Finding(ERROR, "endpoint-unresolvable",
+                               f"Cannot find the VPN server {profile.endpoint_host}: {e}. Check "
+                               "your internet connection, or pick another server file from "
+                               "your provider.", 9))
+    for name, (other, active) in others.items():
+        if name != profile.name and other.is_vpn and active:
+            # Same code as two clashing sites, so the "switch?" offer works for both.
+            out.append(Finding(ERROR, "tunnel-overlap",
+                               f"{other.display} is already on. Only one VPN service can carry "
+                               "your internet at a time (your sites keep working with either).",
+                               8, other=name))
+    if not any(f.level == ERROR for f in out):
+        out.append(Finding(OK, "preflight-ok", "Pre-flight checks passed."))
+    return out
+
+
 def no_handshake_text(profile: Profile, sent: int) -> str:
     """Why the site's VPN server didn't answer, most likely cause first, in plain words."""
     host, port = profile.endpoint_host, profile.endpoint_port
     head = f"No answer from the site's VPN server at {host}:{port} ({sent} bytes sent, 0 received)."
     tail = " The tunnel was disconnected; your normal internet is unaffected."
+    if profile.is_vpn:
+        return (f"No answer from the VPN server at {host}:{port} ({sent} bytes sent, 0 "
+                "received). The file may be old (providers change keys and servers), this "
+                "computer's key may have been removed from your account, or the network you're "
+                "on blocks VPNs. Download a fresh file from your provider and try again." + tail)
     if netutil.is_private(host):
         return (head + f" {host} is a private address: this router is behind another router, so "
                 "it can only be reached that way from the same network. On the router in front, "
@@ -282,12 +320,18 @@ def health(profile: Profile, backend: Backend, wait: float = 8,
             sleep(1)
     st = backend.status(profile)
     rx = st.rx_bytes or 0
-    handshake = st.last_handshake is not None or rx > 0
+    # OpenVPN only counts as connected once its server has answered.
+    handshake = st.last_handshake is not None or rx > 0 or profile.tunnel == "openvpn"
 
     if not handshake:
         return [Finding(ERROR, "no-handshake", no_handshake_text(profile, st.tx_bytes or 0), 1)]
-    out = [Finding(OK, "handshake", f"Handshake OK ({rx} bytes received).")]
-    if target and not pinged:
+    out = [Finding(OK, "handshake", f"Handshake OK ({rx} bytes received)."
+                   if profile.tunnel != "openvpn" else "The OpenVPN server accepted the connection.")]
+    if target and not pinged and profile.is_vpn:
+        out.append(Finding(WARN, "ping-failed",
+                           f"The VPN answered, but {target} didn't answer a ping through it. "
+                           "Some providers block ping; check a website.", 1))
+    elif target and not pinged:
         out.append(Finding(WARN, "ping-failed",
                            f"Handshake OK but {target} does not answer ping. The gateway may "
                            "block ICMP, or its firewall doesn't allow the VPN subnet to that "

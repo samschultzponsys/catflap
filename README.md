@@ -24,6 +24,12 @@ connection with safe defaults. It works with **UniFi**, **TP-Link Omada**,
   site" before connecting.
 - After connecting, it checks that the tunnel really carries traffic.
 
+It can also run a **VPN service** (Proton VPN, Private Internet Access, AirVPN,
+Mullvad…) from the provider's WireGuard or OpenVPN file. That one carries all your
+internet traffic, on purpose, and your sites keep working alongside it: their
+traffic goes straight to their routers, around the VPN. See
+[VPN services](#vpn-services-proton-vpn-pia-airvpn-mullvad).
+
 > **This README is kept up to date with every change.** It documents every
 > command and setting. If something here doesn't match the app, that's a bug.
 
@@ -57,6 +63,7 @@ connection with safe defaults. It works with **UniFi**, **TP-Link Omada**,
 | **TP-Link Omada** | planned | planned | planned | ✅ |
 | **Alta Labs** | planned | planned | planned | ✅ |
 | **Generic WireGuard** | – | – | – | ✅ |
+| **VPN services** (Proton VPN, PIA, AirVPN, Mullvad…) | – | – | – | ✅ WireGuard `.conf` (Linux, Windows); OpenVPN `.ovpn` (Linux) |
 
 \* UniFi's peer endpoints are undocumented and may change between Network
 versions. If they fail, CatFlap tells you so, and you can download the `.conf`
@@ -141,6 +148,7 @@ What the sandbox is allowed to do, and why:
 | Network | Gateway APIs, endpoint lookups, update check |
 | `~/.config/autostart` | The *Start at login* option |
 | `~/Downloads` | Importing downloaded `.conf` files; downloading updates |
+| `~/.cert/catflap` | VPN services over OpenVPN: their certificates, where NetworkManager's OpenVPN plugin (and SELinux on Fedora) lets OpenVPN read them |
 
 The Flatpak doesn't need `nmcli`, `ip` or `ping`: it talks to NetworkManager
 over D-Bus and pings with an unprivileged ICMP socket. Its settings live in
@@ -394,6 +402,61 @@ or later):
 **Add a site → Another WireGuard router**, then either:
 - **pick a WireGuard file** made for this computer, or
 - **type the details**, as for Omada.
+
+### VPN services (Proton VPN, PIA, AirVPN, Mullvad…)
+
+**Add a VPN service** (button at the bottom of the Basic view, **File → Add a VPN
+service…**, or *Add a site → A VPN service*), then choose the file from your provider:
+
+- **WireGuard `.conf`** (recommended; Linux and Windows). Proton VPN: account.protonvpn.com
+  → *Downloads* → *WireGuard configuration*. AirVPN: *Client Area → Config Generator*,
+  tick *WireGuard*. Mullvad, IVPN, Windscribe, Surfshark, NordVPN: their *WireGuard
+  configuration* / *manual setup* page.
+- **OpenVPN `.ovpn`** (Linux, needs NetworkManager's OpenVPN plugin:
+  `sudo dnf install NetworkManager-openvpn` / `sudo apt install network-manager-openvpn`).
+  Private Internet Access offers OpenVPN files and logs in with your PIA username and
+  password. Files with separate `ca.crt`/`.key` files work when those files are in the same
+  folder; CatFlap copies them in. Proton's OpenVPN login is the *OpenVPN / IKEv2 username*
+  from the account page, not your Proton login.
+
+CatFlap reads the file and shows **every setting in it** (server, port, protocol, public
+key, this computer's address, DNS, ciphers, certificates; the private key and password are
+never shown) before anything is created. An OpenVPN file that asks for a login gets
+username and password boxes. Script lines (`up`, `down`, `script-security`…) are ignored
+and listed, since they'd run programs on this computer.
+
+**Use the VPN provider's DNS servers** is on by default, so websites are looked up through
+the VPN (no DNS leaks). Untick it to keep your normal DNS, for example AdGuard Home or
+Pi-hole on your network.
+
+**How it works alongside everything else:**
+
+- **Sites keep working.** Their networks are more specific than the VPN's catch-all route,
+  so they still go into their own tunnels, and each site's own encrypted traffic goes
+  straight to the site's router over your normal internet, not through the VPN. On Linux
+  the VPN's default route lives in its own routing table, chosen by policy rules (as
+  `wg-quick` does it); every CatFlap tunnel marks its own packets (fwmark `51839`) and
+  marked packets skip that table. On Windows the VPN is installed as `0.0.0.0/1` +
+  `128.0.0.0/1`, and WireGuard binds each tunnel to the computer's real default route.
+  Sites made with an older CatFlap pick this up the next time they connect.
+- **Your local network keeps working** (printers, NAS, the router) because more specific
+  routes always win over the VPN's.
+- **Site split DNS keeps working.** A site's `office.lan` still goes to the site's DNS
+  server, because a specific domain always wins over the VPN's catch-all.
+- **AdGuard keeps working.** AdGuard for Linux filters on this computer, before traffic
+  reaches the VPN. With the provider's DNS off, AdGuard Home / Pi-hole on your network keep
+  answering for everything.
+- **One VPN service at a time.** Connecting a second one offers to switch.
+- It never connects by itself, and the health check pings the VPN's DNS server (or 1.1.1.1)
+  through it after connecting.
+
+IPv6: covered when the file gives this computer an IPv6 address (AirVPN, Mullvad). If it
+doesn't (Proton's default files), CatFlap says so: IPv6 traffic then uses your normal
+connection. Windows note: because of the two half routes, WireGuard's own "block untunneled
+traffic" kill switch isn't used; that's what lets sites go around the VPN.
+
+Remove a VPN service like a site (red **✕** in the Basic view, or **Remove…**). To change
+server, add the new file and remove the old one.
 
 ## How-to guides
 
@@ -793,7 +856,8 @@ Exit codes: `0` ok, `1` error, `2` usage, `3` checks failed.
 | `catflap gateway clients NAME [--site S]` | List VPN clients (devices); this PC's are marked |
 | `catflap provision GATEWAY NAME [--site S] [--network N]… [--device D] [--server S] [--endpoint H] [--dns-domain D --dns-server IP] [--color C] [--replace] [--no-install]` | Create a client for this device and the connection |
 | `catflap import FILE NAME [--vendor V] [--route CIDR]… [--gateway G --site S --network N…] [--endpoint H] [--dns-domain …] [--color C] [--replace] [--no-install]` | Safely import a `.conf` |
-| `catflap list` | Sites grouped by gateway, with status |
+| `catflap vpn-add FILE [NAME] [--label L] [--username U] [--password-stdin] [--own-dns] [--color C] [--replace] [--no-install]` | Add a VPN service from its WireGuard `.conf` or OpenVPN `.ovpn` (prints every setting in the file). Password: `--password-stdin`, `CATFLAP_VPN_PASSWORD`, an `auth-user-pass` file next to the `.ovpn`, or a prompt |
+| `catflap list` | Sites grouped by gateway (VPN services on their own), with status |
 | `catflap show NAME` | Show a profile |
 | `catflap set NAME [--endpoint H] [--route CIDR]… [--color C] [--ping-target IP] [--dns-domain D --dns-server IP \| --no-dns]` | Change a profile |
 | `catflap apply NAME \| --all` | Re-create the OS connection from the profile |
@@ -830,7 +894,7 @@ Each item maps to a numbered problem in [docs/TEST-CHECKLIST.md](docs/TEST-CHECK
 |---|---|---|
 | 1 | Server never "Created" → no handshake | Checks the server exists and is applied before provisioning; health check after connect; names the cause |
 | 2 | Interface name ≤ 15 chars / no spaces | `cf-<name>` sanitized and de-duplicated; verified after import |
-| 3 | Full tunnel blackholes internet | `0.0.0.0/0` and `::/0` removed; `never-default`; only chosen networks routed |
+| 3 | Full tunnel blackholes internet | `0.0.0.0/0` and `::/0` removed; `never-default`; only chosen networks routed. (VPN services are full tunnels on purpose, in their own routing table, with sites and the local network routed around them) |
 | 4 | DNS hijack via `~` search domain | DNS removed; `dns-search` cleared on IPv4 and IPv6 and **read back to verify** |
 | 5 | Gateway's ULA IPv6 | IPv6 addresses and routes dropped; `ipv6.method disabled` |
 | 6 | Idle tunnel drops behind NAT | `PersistentKeepalive = 25` |
@@ -850,6 +914,7 @@ Each item maps to a numbered problem in [docs/TEST-CHECKLIST.md](docs/TEST-CHECK
 | API keys, passwords, WireGuard private keys | System keyring (service `catflap`) | Windows Credential Manager |
 | Keyring fallback (`CATFLAP_SECRETS=file`) | `~/.config/catflap/secrets.json` (0600) | same folder |
 | The live connection | NetworkManager connection `catflap <name>` | `%LOCALAPPDATA%\catflap\tunnels\cf-<name>.conf` + tunnel service `WireGuardTunnel$cf-<name>` |
+| OpenVPN certificates (VPN services) | `~/.cert/catflap/<name>/` (0600); the `.ovpn` itself and the password are in the keyring | – (OpenVPN isn't supported on Windows yet) |
 | WireGuard engine | – (NetworkManager has WireGuard built in) | `C:\Program Files\CatFlap\WireGuard\` (`wireguard.exe`, `wg.exe`) |
 
 Private keys are generated on the device. With `provision`, the gateway only

@@ -13,7 +13,9 @@ import re
 import tempfile
 from pathlib import Path
 
-from .. import wgconf
+from dataclasses import replace
+
+from .. import netutil, vpn, wgconf
 from ..model import PeerConfig, Profile
 from .base import (Backend, BackendError, LocalAddress, LocalNetwork, LocalRoute,
                    TunnelStatus)
@@ -39,6 +41,12 @@ def check_settings(s: dict[str, str], profile: Profile) -> list[str]:
     problems = []
     if s.get("connection.autoconnect") not in ("no", "false"):
         problems.append("autoconnect is on")
+    if profile.is_vpn:
+        # A VPN service is meant to carry everything (its own routing table, see vpn.py).
+        ifname = s.get("connection.interface-name")
+        if ifname and ifname != profile.ifname:
+            problems.append(f"interface name is {ifname!r}, expected {profile.ifname!r}")
+        return problems
     if s.get("ipv4.never-default") not in ("yes", "true"):
         problems.append("IPv4 may become the default route")
     if s.get("ipv6.method") != "disabled":
@@ -51,6 +59,36 @@ def check_settings(s: dict[str, str], profile: Profile) -> list[str]:
     if ifname and ifname != profile.ifname:
         problems.append(f"interface name is {ifname!r}, expected {profile.ifname!r}")
     return problems
+
+
+def vpn_settings(profile: Profile, cfg: PeerConfig | None) -> list[tuple[str, str]]:
+    """A VPN service over WireGuard: everything through it, in its own routing table.
+
+    NetworkManager's "auto default route" puts the default route in table FWMARK
+    with wg-quick's two policy rules (main table first, minus its default route),
+    so the local network and connected sites still win (see vpn.py).
+    """
+    has_v6 = bool(cfg and any(netutil.net(a).version == 6 for a in cfg.addresses))
+    dns4 = [d for d in (cfg.dns if cfg else profile.dns_servers)
+            if netutil.is_ip(d) and ":" not in d] if profile.vpn_dns else []
+    s = [("connection.id", f"catflap {profile.name}"),
+         ("connection.autoconnect", "no"),
+         ("ipv4.never-default", "no"),
+         ("wireguard.fwmark", str(vpn.FWMARK)),
+         ("wireguard.ip4-auto-default-route", "1"),
+         ("wireguard.ip6-auto-default-route", "1" if has_v6 else "0"),
+         ("wireguard.peer-routes", "yes"),
+         ("ipv4.ignore-auto-dns", "yes"),
+         ("ipv4.dns", ",".join(dns4)),
+         ("ipv4.dns-search", "~." if dns4 else ""),
+         ("ipv4.dns-priority", str(vpn.DNS_PRIORITY) if dns4 else "0")]
+    if has_v6:
+        s += [("ipv6.ignore-auto-dns", "yes"), ("ipv6.dns", ""), ("ipv6.dns-search", "")]
+    else:
+        s.append(("ipv6.method", "disabled"))
+    if profile.mtu:
+        s.append(("wireguard.mtu", str(profile.mtu)))
+    return s
 
 
 class NetworkManagerBackend(Backend):
@@ -78,9 +116,15 @@ class NetworkManagerBackend(Backend):
         return res.stdout
 
     # ---------------------------------------------------------------- lifecycle
-    def settings_for(self, profile: Profile) -> list[tuple[str, str]]:
+    fwmark = vpn.FWMARK
+
+    def settings_for(self, profile: Profile, cfg: PeerConfig | None = None) -> list[tuple[str, str]]:
+        if profile.is_vpn:
+            return vpn_settings(profile, cfg)
         s = list(SAFE_SETTINGS)
         s.insert(0, ("connection.id", f"catflap {profile.name}"))
+        # Its own packets skip a VPN service's routing table: straight to the site.
+        s.append(("wireguard.fwmark", str(vpn.FWMARK)))
         if profile.dns_domain and profile.dns_servers:
             # Split DNS: only <domain> is resolved through the tunnel. A routing
             # domain "~office.lan" is fine; a bare "~" is what hijacks all DNS.
@@ -103,14 +147,14 @@ class NetworkManagerBackend(Backend):
             path = Path(d) / f"{profile.ifname}.conf"
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w") as f:
-                f.write(wgconf.render(cfg))
+                f.write(wgconf.render(replace(cfg, dns=[])))     # DNS is set below
             out = self._nmcli("connection", "import", "type", "wireguard", "file", str(path))
         m = _UUID_RE.search(out)
         if not m:
             raise BackendError(f"could not parse the new connection UUID from: {out.strip()!r}")
         uuid = m.group(1)
         args: list[str] = []
-        for k, v in self.settings_for(profile):
+        for k, v in self.settings_for(profile, cfg):
             args += [k, v]
         try:
             self._nmcli("connection", "modify", "uuid", uuid, *args)
@@ -122,6 +166,13 @@ class NetworkManagerBackend(Backend):
             self._nmcli("connection", "delete", "uuid", uuid, check=False)
             raise BackendError("NetworkManager did not keep the safe settings: " + "; ".join(problems))
         return uuid
+
+    def install_openvpn(self, profile: Profile, ovpn_text: str, password: str | None) -> str:
+        # NetworkManager has no command to create an OpenVPN connection from settings
+        # without putting the password on a command line, so this goes over D-Bus
+        # (jeepney comes with the keyring package on Linux).
+        from .nm_dbus import NetworkManagerDBusBackend
+        return NetworkManagerDBusBackend(self.run).install_openvpn(profile, ovpn_text, password)
 
     def _delete_by_ifname(self, ifname: str) -> None:
         out = self._nmcli("-t", "-f", "UUID,TYPE,DEVICE,NAME", "connection", "show", check=False)

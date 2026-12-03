@@ -75,12 +75,22 @@ class Backend(abc.ABC):
     # can be removed and re-created cheaply (no permission prompt each time).
     os_vpn_list: bool = False
 
+    # Mark on CatFlap's own WireGuard packets, so they bypass a VPN service's routing
+    # table (Linux). 0: the platform routes around a VPN service another way.
+    fwmark: int = 0
+
     def __init__(self, runner: Runner = run):
         self.run = runner
 
     @abc.abstractmethod
     def install(self, profile: Profile, cfg: PeerConfig) -> str:
         """Create or replace the OS connection. Returns its backend id."""
+
+    def install_openvpn(self, profile: Profile, ovpn_text: str, password: str | None) -> str:
+        """Create or replace an OpenVPN connection (VPN services). Returns its backend id."""
+        raise BackendError("OpenVPN files aren't supported on this computer yet. Download the "
+                           "WireGuard version of the file from your VPN provider instead "
+                           "(Proton VPN, AirVPN, Mullvad and most others offer one).")
 
     @abc.abstractmethod
     def remove(self, profile: Profile) -> None: ...
