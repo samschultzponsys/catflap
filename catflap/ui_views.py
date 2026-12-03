@@ -53,6 +53,15 @@ class SiteCard(_Base):
         self.button.setMinimumSize(130, 40)
         self.button.clicked.connect(lambda: self.view.toggleRequested.emit(self.name))
         lay.addWidget(self.button)
+        # Red ✕: remove this entry. The window asks for confirmation before anything goes.
+        self.remove = QtWidgets.QToolButton()
+        self.remove.setText("✕")
+        self.remove.setObjectName("removeBtn")
+        self.remove.setAutoRaise(True)
+        self.remove.setCursor(Qt.PointingHandCursor)
+        self.remove.setFixedSize(32, 32)
+        self.remove.clicked.connect(lambda: self.view.removeRequested.emit(self.name))
+        lay.addWidget(self.remove, 0, Qt.AlignVCenter)
 
     def set_data(self, p: Profile, st: Any, err: str | None, busy: bool) -> None:
         self.name = p.name
@@ -64,17 +73,25 @@ class SiteCard(_Base):
         self.button.setText("Disconnect" if active else "Connect")
         self.button.setEnabled(not busy)
         self.button.setDefault(not active)
+        self.remove.setEnabled(not busy)
+        self.remove.setToolTip(f"Remove {p.display}…")
+        self.remove.setAccessibleName(f"Remove {p.display}")
 
 
 class BasicView(_Base):
     toggleRequested = QtCore.Signal(str) if QtCore else None
     addSiteRequested = QtCore.Signal() if QtCore else None
     switchRequested = QtCore.Signal() if QtCore else None
+    removeRequested = QtCore.Signal(str) if QtCore else None
 
     def __init__(self):
         super().__init__()
         self.setStyleSheet("#card { border: 1px solid palette(mid); border-radius: 12px;"
-                           " background: palette(base); }")
+                           " background: palette(base); }"
+                           " #removeBtn { color: #DC2626; font-weight: bold; font-size: 15px;"
+                           " border: none; border-radius: 16px; }"
+                           " #removeBtn:hover { background: #DC2626; color: white; }"
+                           " #removeBtn:disabled { color: palette(mid); }")
         outer = QtWidgets.QVBoxLayout(self)
         outer.setContentsMargins(20, 16, 20, 16)
         head = QtWidgets.QLabel("Your sites")

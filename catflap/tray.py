@@ -85,6 +85,7 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
             v.addSiteRequested.connect(self.app.add_site)
         self.basic.switchRequested.connect(lambda: self.set_mode("advanced"))
         self.advanced.switchRequested.connect(lambda: self.set_mode("basic"))
+        self.basic.removeRequested.connect(self.remove_site)
         self.advanced.addGatewayRequested.connect(self.app.add_gateway)
         self.advanced.action.connect(self.on_action)
 
@@ -238,15 +239,20 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
         m = self.app.m
         p = m.store.profile(name)
         box = QtWidgets.QMessageBox(self)
-        box.setWindowTitle("Remove site")
+        box.setIcon(QtWidgets.QMessageBox.Warning)
+        box.setWindowTitle(f"Remove {p.display}?")
         box.setText(f"Remove <b>{p.display}</b> from this computer?")
+        info = "It's disconnected first if it's connected. This can't be undone."
         revoke = None
         if p.gateway and p.client_id:
-            box.setInformativeText("You can also delete this computer's access on the router, so "
-                                   "the key on this computer stops working.")
+            info += (" You can also delete this computer's access on the router, so the key on "
+                     "this computer stops working.")
             revoke = box.addButton("Remove and delete on router", QtWidgets.QMessageBox.DestructiveRole)
-        local = box.addButton("Remove from this computer", QtWidgets.QMessageBox.AcceptRole)
-        box.addButton(QtWidgets.QMessageBox.Cancel)
+        box.setInformativeText(info)
+        local = box.addButton("Remove from this computer", QtWidgets.QMessageBox.DestructiveRole)
+        cancel = box.addButton(QtWidgets.QMessageBox.Cancel)
+        box.setDefaultButton(cancel)          # Enter never deletes by accident
+        box.setEscapeButton(cancel)
         box.exec()
         if box.clickedButton() not in (revoke, local):
             return

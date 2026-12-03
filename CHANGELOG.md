@@ -3,6 +3,12 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 2.8
+
+- **Remove a site from the Basic view.** Each card has a red **✕**. It asks before removing
+  anything (*Cancel* is the default button), offers to delete this computer's access on the
+  router too when CatFlap set it up there, and disconnects the site first.
+
 ## 2.7
 
 - **The Flatpak opens again.** Since 2.2 the Flatpak crashed as it started (`cannot import

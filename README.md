@@ -594,7 +594,10 @@ router without adding a site yet.
 
 One card per site: its name, its color, its state (*Connected*, *Not
 connected*, or *Couldn't connect: <reason>*), and one **Connect / Disconnect**
-button. With no sites yet, it shows a big **Add your first site** button.
+button. The red **✕** on the right of a card removes that site: CatFlap asks first
+(*Cancel* is the default, so pressing Enter never deletes anything), offers to also
+delete this computer's access on the router when it can, and disconnects the site
+before removing it. With no sites yet, it shows a big **Add your first site** button.
 
 ### Advanced view
 
