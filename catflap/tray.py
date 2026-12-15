@@ -127,6 +127,7 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
         self.advanced.switchRequested.connect(lambda: self.set_mode("basic"))
         self.basic.removeRequested.connect(self.remove_site)
         self.basic.addVpnRequested.connect(self.app.add_vpn)
+        self.basic.cardLink.connect(self.card_link)
         self.advanced.addGatewayRequested.connect(self.app.add_gateway)
         self.advanced.action.connect(self.on_action)
 
@@ -176,6 +177,12 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
         self.a_leak.setToolTip("Checks that websites see the VPN's address (also over IPv6) and "
                                "that names are looked up through the VPN. Shown on its card.")
         self.a_leak.toggled.connect(lambda v: self.app.set_setting("vpn_leak_test", v))
+        self.a_kill = sm.addAction("Kill switch: block the internet if a VPN service drops")
+        self.a_kill.setCheckable(True)
+        self.a_kill.setChecked(self.app.settings.get("vpn_kill_switch", False))
+        self.a_kill.setToolTip("When a connected VPN service drops, nothing goes out unprotected "
+                               "until it reconnects (CatFlap retries) or you click Unblock.")
+        self.a_kill.toggled.connect(self.app.set_kill_switch)
         sm.addAction("Ask again what the close button does",
                      lambda: self.app.set_setting("close_behavior", "ask"))
         sm.addAction("Check for other VPN software…",
@@ -219,6 +226,13 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
         self.stack.currentWidget().update_data(a.profiles, a.status, a.errors, a.busy,
                                                gateways=a.m.store.gateways(), checks=a.checks,
                                                adguard=ag)
+
+    def card_link(self, name: str, link: str) -> None:
+        """A link in a card's status line."""
+        if link == "unblock":
+            self.app.unblock()
+        elif link == "servers":
+            self.app.show_servers(name)
 
     def adguard_popup(self, anchor) -> None:
         """The AdGuard menu, under a button (Basic card ⋯, Advanced "AdGuard ▾")."""
@@ -508,6 +522,9 @@ class TrayApp(QtCore.QObject if QtCore else object):
         self._cycle.timeout.connect(self._cycle_tick)
         self._render()
         self.poll()
+        self._ks_blocked = None
+        self._ks_next_try = 0.0
+        run_bg(self.m.tidy_kill_switch, lambda r, e: None)
         if not self.m.keeps_os_entries():
             # Sites disconnected while CatFlap wasn't running (or from the system's menu).
             run_bg(self.m.tidy_os_entries, lambda r, e: None)
@@ -570,14 +587,80 @@ class TrayApp(QtCore.QObject if QtCore else object):
                     for p, s in ((profiles[n], st[n]) for n in profiles)):
                 m.tidy_os_entries()          # e.g. disconnected from the system's own menu
                 profiles = m.store.profiles()
-            return profiles, st
+            armed = m.kill_switch_armed()
+            blocked = bool(armed and armed in st and st[armed] is not None
+                           and not st[armed].active and m.backend.kill_switch_on())
+            return profiles, st, (armed if blocked else None)
         run_bg(work, self._polled)
 
     def _polled(self, res, err) -> None:
         if err or res is None:
             return
-        self.profiles, self.status = res
+        self.profiles, self.status, blocked = res
+        self._kill_switch_polled(blocked)
         self._render()
+
+    # -- kill switch (optional, see vpn.py)
+    KS_RETRY_S = 20
+
+    def set_kill_switch(self, on: bool) -> None:
+        from . import vpn
+        if on:
+            text = ("When a connected VPN service drops, the internet stays blocked until it "
+                    "reconnects (CatFlap keeps trying) or you click Unblock. Your local network "
+                    "and sites keep working.")
+            if sys.platform == "win32":
+                text = ("When a connected VPN service drops, the internet stays blocked until "
+                        "it reconnects. On Windows this uses WireGuard's own blocking, which "
+                        "also blocks your sites while the VPN service is on.")
+            QtWidgets.QMessageBox.information(self.window, "Kill switch", text + "\n\nIt "
+                                              "takes effect the next time a VPN service "
+                                              "connects.")
+        self.set_setting(vpn.KILL_SWITCH_SETTING, bool(on))
+        if not on and self.m.kill_switch_armed():
+            run_bg(self.m.unblock, lambda r, e: self.poll())
+
+    def unblock(self) -> None:
+        name = self.m.kill_switch_armed()
+        self._ks_blocked = None
+        if name:
+            self.errors.pop(name, None)
+        run_bg(self.m.unblock, lambda r, e: self.poll())
+
+    def _kill_switch_polled(self, blocked: str | None) -> None:
+        from . import vpn
+        was = getattr(self, "_ks_blocked", None)
+        self._ks_blocked = blocked
+        if not blocked:
+            if was and self.errors.get(was, "") == INFO + vpn.KILL_SWITCH_NOTE:
+                self.errors.pop(was, None)
+            return
+        p = self.profiles.get(blocked)
+        label = p.display if p else blocked
+        if was != blocked:
+            self.errors[blocked] = INFO + vpn.KILL_SWITCH_NOTE
+            self.tray.showMessage(f"CatFlap: {label} dropped", "The internet is blocked until it "
+                                  "reconnects (kill switch). CatFlap is reconnecting; Unblock is "
+                                  "in the tray menu.", QtWidgets.QSystemTrayIcon.Warning, 10000)
+        if blocked in self.busy or time.monotonic() < getattr(self, "_ks_next_try", 0):
+            return
+        self._ks_next_try = time.monotonic() + self.KS_RETRY_S
+        self.busy.add(blocked)
+        run_bg(lambda: self.m.connect(blocked), lambda r, e: self._ks_reconnected(blocked, r, e))
+
+    def _ks_reconnected(self, name: str, res, err) -> None:
+        from . import vpn
+        self.busy.discard(name)
+        if not err and res is not None and res.ok:
+            self.errors.pop(name, None)
+            self.checks[name] = res.findings
+            p = self.profiles.get(name)
+            self.tray.showMessage("CatFlap", f"{p.display if p else name} reconnected; the "
+                                  "internet is unblocked.", QtWidgets.QSystemTrayIcon.Information,
+                                  4000)
+        else:
+            self.errors[name] = INFO + vpn.KILL_SWITCH_NOTE
+        self.poll()
 
     def _tray_icon(self) -> "QtGui.QIcon":
         active = [n for n, s in self.status.items() if s and s.active and n in self.profiles]
@@ -636,6 +719,12 @@ class TrayApp(QtCore.QObject if QtCore else object):
             key = "~VPN services" if p.is_vpn else f"{p.gateway or 'Imported'} · {vendor}"
             groups.setdefault(key, []).append(p)
         ag_line = self.adguard_shown or self.adguard_needs_permission
+        if getattr(self, "_ks_blocked", None):
+            bp = self.profiles.get(self._ks_blocked)
+            m.addAction(dot_icon("#DC2626", True), f"Internet blocked: "
+                        f"{bp.display if bp else self._ks_blocked} dropped  (Unblock)",
+                        self.unblock)
+            m.addSeparator()
         titled = len(groups) + (1 if ag_line else 0) > 1
         for g in sorted(groups):
             if titled:

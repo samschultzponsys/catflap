@@ -3,6 +3,14 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 3.3
+
+- **Optional kill switch for VPN services** (Settings → *Kill switch: block the internet if a
+  VPN service drops*, off by default). When the VPN drops, nothing goes out unprotected until
+  it's back: CatFlap notices, tells you, reconnects every 20 seconds, and offers **Unblock
+  internet** on the card and in the tray menu. Linux: your local network and sites keep
+  working. Windows: uses WireGuard's own blocking, which also blocks sites while it's on.
+
 ## 3.2
 
 - **Leak test for VPN services** (Settings → *Run a leak test when a VPN service connects*,

@@ -262,10 +262,41 @@ def build_openvpn_settings(profile: Profile, data: dict[str, str], password: str
     }
 
 
+KILL_SWITCH_UUID = str(_uuid.uuid5(_uuid.NAMESPACE_URL, "catflap:kill-switch"))
+
+
+def build_kill_switch_settings(allow: list[str]) -> dict:
+    """The kill switch's blocking connection (see vpn.py)."""
+    def family(ver: int, addr: str, default: str) -> dict:
+        fam = 2 if ver == 4 else 10
+        rules = _policy_rules(fam) + [
+            {"family": ("i", fam), "priority": ("u", vpn.KILL_SWITCH_ALLOW_PRIORITY),
+             "to": ("s", a), "to-len": ("y", 32 if ver == 4 else 128), "table": ("u", 254)}
+            for a in allow if netutil.is_ip(a) and netutil.net(a).version == ver]
+        return {
+            "method": ("s", "manual"),
+            "address-data": ("aa{sv}", [{"address": ("s", addr), "prefix": ("u", 32 if ver == 4 else 128)}]),
+            "route-data": ("aa{sv}", [{"dest": ("s", default), "prefix": ("u", 0),
+                                       "table": ("u", vpn.FWMARK),
+                                       "metric": ("u", vpn.KILL_SWITCH_METRIC)}]),
+            "routing-rules": ("aa{sv}", rules),
+            "never-default": ("b", True),
+            "ignore-auto-dns": ("b", True),
+        }
+    return {
+        "connection": {"id": ("s", "catflap kill switch"), "uuid": ("s", KILL_SWITCH_UUID),
+                       "type": ("s", "dummy"), "interface-name": ("s", vpn.KILL_SWITCH_IFNAME),
+                       "autoconnect": ("b", False)},
+        "ipv4": family(4, vpn.KILL_SWITCH_ADDR4, "0.0.0.0"),
+        "ipv6": family(6, vpn.KILL_SWITCH_ADDR6, "::"),
+    }
+
+
 class NetworkManagerDBusBackend(Backend):
     name = "networkmanager-dbus"
     os_vpn_list = True
     fwmark = vpn.FWMARK
+    kill_switch = "rules"
 
     def __init__(self, runner=run, bus: Bus | None = None):
         super().__init__(runner)
@@ -382,6 +413,22 @@ class NetworkManagerDBusBackend(Backend):
         except (OSError, ValueError):
             pass
         return st
+
+    # ---------------------------------------------------------------- kill switch
+    def arm_kill_switch(self, allow: list[str]) -> None:
+        if old := self._conn_path(KILL_SWITCH_UUID):
+            self.bus.call(old, IF_CONN, "Delete")
+        settings = build_kill_switch_settings(allow)
+        (path,) = self.bus.call(SETTINGS_PATH, IF_SETTINGS, "AddConnection", "a{sa{sv}}", (settings,))
+        self.bus.call(NM_PATH, NM, "ActivateConnection", "ooo", (path, "/", "/"))
+
+    def disarm_kill_switch(self) -> None:
+        if path := self._conn_path(KILL_SWITCH_UUID):
+            self.bus.call(path, IF_CONN, "Delete")      # also takes it down
+
+    def kill_switch_on(self) -> bool:
+        ap = self._active_path(KILL_SWITCH_UUID)
+        return bool(ap) and self.bus.get(ap, IF_ACTIVE, "State") == ACTIVATED
 
     def dns_config(self) -> list[dict] | None:
         try:

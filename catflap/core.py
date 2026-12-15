@@ -250,6 +250,7 @@ class Manager:
             p.installed_routes = list(p.routes)
         else:
             res = safety.make_safe_vpn(self._peer_config(p), p.vpn_dns)
+            p.installed_full = self.backend.kill_switch == "full" and self.kill_switch_wanted()
             p.backend_id = self.backend.install(p, res.config)
             p.installed_routes = res.config.allowed_ips
         p.installed_mark = self.backend.fwmark
@@ -698,11 +699,15 @@ class Manager:
             leak_test = settings.get(leaks.SETTING, True)
             # The address websites see before the VPN is up, to compare with afterwards.
             before = self.public_addresses() if leak_test else None
-            if not p.backend_id or p.installed_mark != mark:
+            full = self.backend.kill_switch == "full" and self.kill_switch_wanted()
+            if not p.backend_id or p.installed_mark != mark or (
+                    self.backend.kill_switch == "full" and p.installed_full != full):
                 p = self._install_vpn(p)
             self.backend.up(p)
             self.backend.wait_active(p, 30 if p.tunnel == vpn.OPENVPN else 10)
             out = self._after_up(p, findings, keep_on_failure, excluded=[])
+            if out.ok and self.kill_switch_wanted():
+                out.findings += self.arm_kill_switch(p)
             if out.ok and before is not None:
                 out.findings += self.leak_test(p, before)
             return out
@@ -736,6 +741,81 @@ class Manager:
             self._hide_entry(p)
         return Outcome(ok, findings, p)
 
+    # ================================================================ kill switch
+    def kill_switch_wanted(self) -> bool:
+        return bool(self.store.settings().get(vpn.KILL_SWITCH_SETTING, False))
+
+    def kill_switch_armed(self) -> str | None:
+        """The VPN service the kill switch is guarding, if any."""
+        return self.store.settings().get(vpn.KILL_SWITCH_ARMED) or None
+
+    def arm_kill_switch(self, p: Profile) -> list[checks.Finding]:
+        """Turn the block on for VPN service ``p`` (it has just connected)."""
+        kind = self.backend.kill_switch
+        if kind == "full":
+            return [checks.Finding(checks.OK, "kill-switch", "Kill switch on: if the VPN drops, "
+                                   "the internet stays blocked until it's back. Sites can't "
+                                   "connect while it's on.")]
+        if kind != "rules":
+            return [checks.Finding(checks.INFO, "kill-switch", "The kill switch isn't available "
+                                   "on this computer.")]
+        allow: list[str] = []
+        if netutil.is_ip(p.endpoint_host):
+            allow.append(p.endpoint_host)
+        else:
+            try:
+                allow += self.resolver(p.endpoint_host)
+            except OSError:
+                pass
+        if p.tunnel == vpn.OPENVPN:
+            text = self.secrets.get(profile_key(p.name, "ovpn_config")) or ""
+            try:
+                for r in vpn.parse_ovpn(text).remotes:
+                    allow += [r.host] if netutil.is_ip(r.host) else self.resolver(r.host)
+            except (vpn.VpnFileError, OSError):
+                pass
+        try:
+            self.backend.arm_kill_switch(sorted(set(allow)))
+        except Exception as e:  # noqa: BLE001 - connected fine; just say the switch is off
+            return [checks.Finding(checks.WARN, "kill-switch", f"Connected, but the kill switch "
+                                   f"couldn't be turned on: {e}")]
+        self.store.settings()[vpn.KILL_SWITCH_ARMED] = p.name
+        self.store.save()
+        return [checks.Finding(checks.OK, "kill-switch", "Kill switch on: if the VPN drops, the "
+                               "internet stays blocked until it's back (your local network and "
+                               "sites keep working).")]
+
+    def unblock(self) -> None:
+        """Turn the kill switch's block off (the VPN was disconnected, or the user asked)."""
+        self.store.settings().pop(vpn.KILL_SWITCH_ARMED, None)
+        self.store.save()
+        if self.backend.kill_switch == "rules":
+            self.backend.disarm_kill_switch()
+
+    def kill_switch_blocking(self) -> bool:
+        """Armed, its VPN service isn't connected, and the block is really there."""
+        name = self.kill_switch_armed()
+        if not name or name not in self.store.profiles():
+            return False
+        try:
+            if self.backend.status(self.store.profile(name)).active:
+                return False
+            return self.backend.kill_switch_on()
+        except Exception:  # noqa: BLE001
+            return False
+
+    def tidy_kill_switch(self) -> None:
+        """At start-up: forget a block that's gone (after a restart the computer starts
+        unblocked, since the blocking connection never starts by itself)."""
+        name = self.kill_switch_armed()
+        if not name:
+            return
+        if name not in self.store.profiles() or not self.backend.kill_switch_on():
+            active = name in self.store.profiles() and self.backend.status(
+                self.store.profile(name)).active
+            if not active:
+                self.unblock()
+
     def public_addresses(self) -> leaks.Addresses:
         settings = self.store.settings()
         return leaks.public_addresses(ip4_url=settings.get("public_ip_url", leaks.IP4_URL),
@@ -767,6 +847,8 @@ class Manager:
     def disconnect(self, name: str) -> None:
         with self._entries_lock:
             p = self.store.profile(name)
+            if self.kill_switch_armed() == name:
+                self.unblock()              # you turned it off: nothing to guard
             if p.backend_id or not getattr(self.backend, "os_vpn_list", False):
                 self.backend.down(p)
             self._hide_entry(p)
@@ -778,6 +860,11 @@ class Manager:
     # ================================================================ revoke / remove
     def _teardown(self, p: Profile, revoke: bool) -> list[str]:
         msgs = []
+        if self.kill_switch_armed() == p.name:
+            try:
+                self.unblock()
+            except Exception as e:  # noqa: BLE001
+                msgs.append(f"could not remove the kill switch: {e}")
         try:
             self.backend.down(p)
             self.backend.remove(p)

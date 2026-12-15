@@ -432,3 +432,78 @@ def test_both_linux_backends_mark_packets():
     from catflap.platform.nm_dbus import NetworkManagerDBusBackend
     assert NetworkManagerDBusBackend(lambda c: None, bus=object()).fwmark == vpn.FWMARK
     assert NetworkManagerBackend(lambda c: None).fwmark == vpn.FWMARK
+
+
+# ---------------------------------------------------------------- kill switch (3.3)
+def ks_backend(backend, kind="rules"):
+    backend.kill_switch = kind
+    backend.ks = None
+    backend.arm_kill_switch = lambda allow: setattr(backend, "ks", list(allow))
+    backend.disarm_kill_switch = lambda: setattr(backend, "ks", None)
+    backend.kill_switch_on = lambda: backend.ks is not None
+    return backend
+
+
+def test_kill_switch_off_by_default(manager, backend, tmp_path):
+    ks_backend(backend)
+    manager.import_vpn(write(tmp_path, "protonvpn.conf", PROTON_CONF), "proton")
+    assert manager.connect("proton").ok
+    assert backend.ks is None and manager.kill_switch_armed() is None
+
+
+def test_kill_switch_arms_blocks_and_unblocks(manager, backend, tmp_path):
+    ks_backend(backend)
+    manager.store.settings()[vpn.KILL_SWITCH_SETTING] = True
+    p = manager.import_vpn(write(tmp_path, "protonvpn.conf", PROTON_CONF), "proton").profile
+    out = manager.connect("proton")
+    assert out.ok and any(f.code == "kill-switch" and f.level == "ok" for f in out.findings)
+    assert backend.ks == [p.endpoint_host] and manager.kill_switch_armed() == "proton"
+    assert not manager.kill_switch_blocking()
+    backend.active.discard("proton")                  # the VPN dropped
+    assert manager.kill_switch_blocking()
+    assert manager.connect("proton").ok               # reconnecting keeps it armed
+    manager.disconnect("proton")                      # you turned it off: unblocked
+    assert backend.ks is None and manager.kill_switch_armed() is None
+
+
+def test_kill_switch_removed_with_its_vpn(manager, backend, tmp_path):
+    ks_backend(backend)
+    manager.store.settings()[vpn.KILL_SWITCH_SETTING] = True
+    manager.import_vpn(write(tmp_path, "protonvpn.conf", PROTON_CONF), "proton")
+    manager.connect("proton")
+    manager.remove("proton")
+    assert backend.ks is None and manager.kill_switch_armed() is None
+
+
+def test_kill_switch_forgotten_after_restart(manager, backend, tmp_path):
+    ks_backend(backend)
+    manager.store.settings()[vpn.KILL_SWITCH_SETTING] = True
+    manager.import_vpn(write(tmp_path, "protonvpn.conf", PROTON_CONF), "proton")
+    manager.connect("proton")
+    backend.active.clear()
+    backend.ks = None                                 # the computer restarted
+    manager.tidy_kill_switch()
+    assert manager.kill_switch_armed() is None
+
+
+def test_kill_switch_windows_full_routes_and_blocks_sites(manager, backend, tmp_path):
+    ks_backend(backend, "full")
+    manager.store.settings()[vpn.KILL_SWITCH_SETTING] = True
+    manager.provision("home-gw", "home", ["LAN"], device="d")
+    manager.import_vpn(write(tmp_path, "protonvpn.conf", PROTON_CONF), "proton")
+    assert manager.connect("proton").ok
+    assert manager.store.profile("proton").installed_full
+    res = manager.connect("home")
+    assert not res.ok and res.findings[0].code == "kill-switch-blocks"
+    assert vpn.kill_switch_routes(["0.0.0.0/0", "10.0.0.0/8"]) == ["0.0.0.0/0", "::/0", "10.0.0.0/8"]
+
+
+def test_kill_switch_nm_settings():
+    from catflap.platform.nm_dbus import build_kill_switch_settings
+    s = _plain(build_kill_switch_settings(["185.159.157.1", "2001:db8::5", "not-an-ip"]))
+    assert s["connection"]["type"] == "dummy" and s["connection"]["autoconnect"] is False
+    r4 = s["ipv4"]["route-data"][0]
+    assert r4["table"][1] == vpn.FWMARK and r4["metric"][1] == vpn.KILL_SWITCH_METRIC
+    allow4 = [r for r in s["ipv4"]["routing-rules"] if "to" in r]
+    assert [r["to"][1] for r in allow4] == ["185.159.157.1"]
+    assert [r["to"][1] for r in s["ipv6"]["routing-rules"] if "to" in r] == ["2001:db8::5"]

@@ -955,3 +955,29 @@ def test_adguard_is_a_card_and_a_row(qapp, manager):
         assert want in labels
     assert w.ag_menu.menuAction().isVisible()
     w.hide()
+
+
+def test_kill_switch_blocked_line_and_unblock(qapp, manager, backend, tmp_path, monkeypatch):
+    from catflap import vpn
+    from test_vpn import PROTON_CONF, write
+    manager.import_vpn(write(tmp_path, "protonvpn.conf", PROTON_CONF), "proton")
+    app = tray.TrayApp(qapp, manager)
+    app.timer.stop()
+    tries = []
+    monkeypatch.setattr(tray, "run_bg", lambda fn, cb: tries.append(fn))
+    app.profiles = manager.store.profiles()
+    app.status = manager.status()
+    app._kill_switch_polled("proton")
+    app._render()
+    labels = [a.text() for a in app.menu.actions()]
+    assert "Internet blocked: Proton VPN dropped  (Unblock)" in labels
+    assert app.errors["proton"].endswith(vpn.KILL_SWITCH_NOTE) and "proton" in app.busy
+    assert len(tries) == 1                          # one reconnect attempt...
+    app.busy.discard("proton")
+    app._kill_switch_polled("proton")
+    assert len(tries) == 1                          # ...then it waits before the next
+    app.show_window()
+    card = app.window.basic.cards[0]
+    assert "Unblock internet" in card.status.text()
+    app._kill_switch_polled(None)
+    assert "proton" not in app.errors

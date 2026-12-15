@@ -107,6 +107,12 @@ def preflight(profile: Profile, local: LocalNetwork, others: dict[str, tuple[Pro
         return preflight_vpn(profile, others, resolver)
     # A VPN service's catch-all routes (0.0.0.0/0, or 0.0.0.0/1 + 128.0.0.0/1 on Windows)
     # overlap everything; sites are routed around them, so they're never a clash.
+    for o, active in others.values():
+        if o.is_vpn and active and o.installed_full:
+            return [Finding(ERROR, "kill-switch-blocks",
+                            f"{o.display} is on with the kill switch, which blocks every other "
+                            "tunnel on Windows. Disconnect it first, or turn the kill switch "
+                            "off (Settings) and reconnect it.", 8)]
     vpn_devs = {o.ifname for o, _ in others.values() if o.is_vpn}
     others = {n: v for n, v in others.items() if not v[0].is_vpn}
     local = LocalNetwork(routes=[r for r in local.routes if r.dev not in vpn_devs

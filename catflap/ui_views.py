@@ -13,10 +13,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import leaks
+from . import leaks, vpn
 from .drivers import DRIVERS
 from .model import Profile
-from .ui_common import (AMBER, GREEN, GREY, RED, QtCore, QtGui, QtWidgets, Qt, dot_pixmap,
+from .ui_common import (INFO, AMBER, GREEN, GREY, RED, QtCore, QtGui, QtWidgets, Qt, dot_pixmap,
                         make_pixmap, shield_icon, status_text)
 
 _Base = QtWidgets.QWidget if QtWidgets else object
@@ -51,6 +51,7 @@ class SiteCard(_Base):
         self.title.setFont(f)
         self.status = QtWidgets.QLabel()
         self.status.setWordWrap(True)
+        self.status.linkActivated.connect(lambda link: self.view.cardLink.emit(self.name, link))
         text.addWidget(self.title)
         text.addWidget(self.status)
         lay.addLayout(text, 1)
@@ -80,6 +81,8 @@ class SiteCard(_Base):
             kind = ("<span style='color:palette(placeholder-text)'>VPN service"
                     + (" · all internet traffic" if active else "") + "</span> · ")
         html = f"{kind}<span style='color:{color}'>{text}</span>"
+        if err == INFO + vpn.KILL_SWITCH_NOTE:
+            html += " <a href='unblock'>Unblock internet</a>"
         leak = leaks.summary(findings or []) if active and p.is_vpn and not busy else None
         if leak:
             ok, line = leak
@@ -181,6 +184,7 @@ class BasicView(_Base):
     switchRequested = QtCore.Signal() if QtCore else None
     removeRequested = QtCore.Signal(str) if QtCore else None
     addVpnRequested = QtCore.Signal() if QtCore else None
+    cardLink = QtCore.Signal(str, str) if QtCore else None       # (name, link): unblock, servers
     adguardAction = QtCore.Signal(str) if QtCore else None       # toggle, pause:N, update…
     adguardMenu = QtCore.Signal(object) if QtCore else None      # anchor widget for the menu
 

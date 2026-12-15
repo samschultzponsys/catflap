@@ -453,7 +453,8 @@ Pi-hole on your network.
 IPv6: covered when the file gives this computer an IPv6 address (AirVPN, Mullvad). If it
 doesn't (Proton's default files), CatFlap says so: IPv6 traffic then uses your normal
 connection. Windows note: because of the two half routes, WireGuard's own "block untunneled
-traffic" kill switch isn't used; that's what lets sites go around the VPN.
+traffic" isn't used unless you turn on the [kill switch](#optional-extras-for-vpn-services);
+the half routes are what let sites go around the VPN.
 
 Remove a VPN service like a site (red **✕** in the Basic view, or **Remove…**). To change
 server, add the new file and remove the old one.
@@ -466,6 +467,7 @@ work.
 | Setting | Default | What it does |
 |---|---|---|
 | **Settings → Run a leak test when a VPN service connects** | On | See *Leak test* below |
+| **Settings → Kill switch: block the internet if a VPN service drops** | Off | See *Kill switch* below |
 
 **Leak test.** Right after a VPN service connects, CatFlap checks three things and shows
 the result on its card (*✓ Leak test passed · websites see 185.159.157.12*, or *⚠* and what's
@@ -483,6 +485,25 @@ wrong, also as a notification):
 
 A failed test never disconnects you; it only tells you. The test adds a few seconds to
 connecting; turn it off to skip it.
+
+**Kill switch.** With it on, a VPN service that drops (Wi-Fi change, server gone, laptop
+woke up) doesn't let traffic out unprotected: the internet stays blocked until the VPN is
+back. CatFlap notices within seconds, says so, and reconnects every 20 seconds; the card
+and the tray menu have **Unblock internet** if you'd rather go without it. Disconnecting the
+VPN service yourself, removing it or turning the setting off unblocks straight away, and a
+restart always starts unblocked.
+
+- **Linux:** a NetworkManager connection named *catflap kill switch* (a `dummy` interface,
+  `cf-killswitch`) holds the same routing rules as the VPN service plus a catch-all route,
+  with the worst possible metric, into an interface that drops everything. While the VPN is
+  up its own route wins; when it drops, the catch-all is all that's left. Your local network
+  (printers, the router), connected sites and the VPN's own servers stay reachable, so it
+  can reconnect. If your DNS server is on the internet rather than your router, a VPN
+  server given by name may not be found while blocked; most providers' files use addresses.
+- **Windows:** the VPN service is installed with `0.0.0.0/0` and `::/0`, which turns on
+  WireGuard's own *block untunneled traffic*. That also blocks your **sites** while the VPN
+  service is on (CatFlap says so if you try to connect one); turn the kill switch off to use
+  both. OpenVPN isn't supported on Windows anyway.
 
 ## How-to guides
 

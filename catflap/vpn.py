@@ -372,3 +372,34 @@ def windows_routes(routes: list[str]) -> list[str]:
         else:
             out.append(str(n))
     return out
+
+
+# ---------------------------------------------------------------- kill switch
+# Optional (setting "vpn_kill_switch", off by default): when a VPN service drops, the
+# internet stays blocked until it's back or you unblock it.
+#
+# Linux: a NetworkManager "dummy" connection (interface cf-killswitch) holds the same
+# two policy rules as the VPN service plus a catch-all route in the VPN's table (51839)
+# with the worst possible metric, into the dummy interface, which drops everything. While
+# the VPN is up its own default route wins; when it drops, everything not marked by a
+# CatFlap tunnel ends in the dummy. The local network and connected sites keep working
+# (more specific routes, and marked packets), and so do the VPN servers' addresses (a
+# rule sends them to the main table), so it can reconnect.
+#
+# Windows: WireGuard's own "block untunneled traffic" (the VPN installed as 0.0.0.0/0
+# and ::/0). Sites can't connect while it's on.
+KILL_SWITCH_SETTING = "vpn_kill_switch"
+KILL_SWITCH_ARMED = "kill_switch_armed"       # setting: the VPN service it's guarding
+KILL_SWITCH_IFNAME = "cf-killswitch"
+KILL_SWITCH_NOTE = "Internet blocked: the VPN dropped and the kill switch is on. Reconnecting…"
+KILL_SWITCH_METRIC = 2_000_000_000
+KILL_SWITCH_ALLOW_PRIORITY = RULE_PRIORITY - 1
+KILL_SWITCH_ADDR4 = "192.0.2.1"               # documentation range: never on a real network
+KILL_SWITCH_ADDR6 = "fdcf:f1a9:6b1c::1"
+
+
+def kill_switch_routes(routes: list[str]) -> list[str]:
+    """Windows with the kill switch: the VPN's routes as real /0s (IPv6 too, so it's
+    blocked rather than leaked), which is what turns WireGuard's blocking on."""
+    out = [str(netutil.net(r)) for r in routes if netutil.net(r).prefixlen != 0]
+    return ["0.0.0.0/0", "::/0"] + out

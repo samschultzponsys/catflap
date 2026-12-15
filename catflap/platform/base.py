@@ -92,6 +92,21 @@ class Backend(abc.ABC):
                            "WireGuard version of the file from your VPN provider instead "
                            "(Proton VPN, AirVPN, Mullvad and most others offer one).")
 
+    # How this platform does the VPN kill switch: "" (not at all), "rules" (a separate
+    # blocking connection, see vpn.py) or "full" (the VPN is installed as 0.0.0.0/0).
+    kill_switch: str = ""
+
+    def arm_kill_switch(self, allow: list[str]) -> None:
+        """Block the internet whenever no VPN service carries it (``allow``: addresses
+        that stay reachable, the VPN servers)."""
+        raise BackendError("the kill switch isn't available on this computer")
+
+    def disarm_kill_switch(self) -> None:
+        """Remove the block (fine to call when it isn't there)."""
+
+    def kill_switch_on(self) -> bool:
+        return False
+
     def dns_config(self) -> list[dict] | None:
         """The system's DNS servers per interface ({interface, nameservers, priority}),
         or None when this platform can't tell (the leak test then skips DNS)."""

@@ -174,6 +174,26 @@ class NetworkManagerBackend(Backend):
         from .nm_dbus import NetworkManagerDBusBackend
         return NetworkManagerDBusBackend(self.run).install_openvpn(profile, ovpn_text, password)
 
+    # The kill switch's dummy connection has routing rules, which nmcli can't set on
+    # older NetworkManager versions; D-Bus can (jeepney comes with the keyring package).
+    kill_switch = "rules"
+
+    def _dbus(self):
+        from .nm_dbus import NetworkManagerDBusBackend
+        return NetworkManagerDBusBackend(self.run)
+
+    def arm_kill_switch(self, allow: list[str]) -> None:
+        self._dbus().arm_kill_switch(allow)
+
+    def disarm_kill_switch(self) -> None:
+        self._dbus().disarm_kill_switch()
+
+    def kill_switch_on(self) -> bool:
+        try:
+            return self._dbus().kill_switch_on()
+        except Exception:  # noqa: BLE001
+            return False
+
     def dns_config(self) -> list[dict] | None:
         try:
             from .nm_dbus import NetworkManagerDBusBackend
