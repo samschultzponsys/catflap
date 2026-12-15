@@ -30,7 +30,7 @@ import sys
 import time
 from typing import Any
 
-from . import adguard, autostart, checks, leaks, single, update
+from . import adguard, autostart, autovpn, checks, leaks, single, update
 from .core import Manager
 from .drivers import DRIVERS
 from .model import Profile
@@ -177,6 +177,7 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
         self.a_leak.setToolTip("Checks that websites see the VPN's address (also over IPv6) and "
                                "that names are looked up through the VPN. Shown on its card.")
         self.a_leak.toggled.connect(lambda v: self.app.set_setting("vpn_leak_test", v))
+        sm.addAction("Connect a VPN service on Wi-Fi I don't trust…", self.app.auto_vpn_dialog)
         self.a_kill = sm.addAction("Kill switch: block the internet if a VPN service drops")
         self.a_kill.setCheckable(True)
         self.a_kill.setChecked(self.app.settings.get("vpn_kill_switch", False))
@@ -524,6 +525,7 @@ class TrayApp(QtCore.QObject if QtCore else object):
         self.poll()
         self._ks_blocked = None
         self._ks_next_try = 0.0
+        self.auto_state = autovpn.State()
         run_bg(self.m.tidy_kill_switch, lambda r, e: None)
         if not self.m.keeps_os_entries():
             # Sites disconnected while CatFlap wasn't running (or from the system's menu).
@@ -590,15 +592,66 @@ class TrayApp(QtCore.QObject if QtCore else object):
             armed = m.kill_switch_armed()
             blocked = bool(armed and armed in st and st[armed] is not None
                            and not st[armed].active and m.backend.kill_switch_on())
-            return profiles, st, (armed if blocked else None)
+            ssid = None
+            if self.settings.get(autovpn.SETTING):
+                try:
+                    ssid = m.backend.current_wifi()
+                except Exception:  # noqa: BLE001 - unknown counts as not on Wi-Fi
+                    ssid = None
+            return profiles, st, (armed if blocked else None), ssid
         run_bg(work, self._polled)
 
     def _polled(self, res, err) -> None:
         if err or res is None:
             return
-        self.profiles, self.status, blocked = res
+        self.profiles, self.status, blocked, ssid = res
         self._kill_switch_polled(blocked)
+        self._auto_vpn(ssid)
         self._render()
+
+    # -- auto-connect on untrusted Wi-Fi (optional, see autovpn.py)
+    def _auto_vpn(self, ssid: str | None) -> None:
+        if not self.settings.get(autovpn.SETTING):
+            return
+        name = self.settings.get(autovpn.PROFILE)
+        p = self.profiles.get(name or "")
+        if p is None or name in self.busy or getattr(self, "_ks_blocked", None):
+            return
+        vpn_on = any(q.is_vpn and (st := self.status.get(n)) is not None and st.active
+                     for n, q in self.profiles.items())
+        action = autovpn.decide(self.settings, ssid, vpn_on, self.auto_state)
+        if action == autovpn.CONNECT:
+            self.busy.add(name)
+            self.tray.showMessage("CatFlap", f"“{ssid}” isn't one of your trusted networks: "
+                                  f"connecting {p.display}.", QtWidgets.QSystemTrayIcon.Information,
+                                  4000)
+            run_bg(lambda: self.m.connect(name), lambda r, e: self._auto_connected(name, ssid, r, e))
+        elif action == autovpn.DISCONNECT:
+            self.busy.add(name)
+            self.auto_state.auto_connected = False
+            run_bg(lambda: self.m.disconnect(name), lambda r, e: self._toggled(name, None, e, False))
+
+    def _auto_connected(self, name: str, ssid: str | None, res, err) -> None:
+        ok = not err and res is not None and res.ok
+        if ok:
+            self.auto_state.auto_connected = True
+        else:
+            self.auto_state.left_off = ssid        # don't keep retrying on this network
+        self._toggled(name, res, err, True)
+
+    def auto_vpn_dialog(self) -> None:
+        from .ui_vpn import AutoVpnDialog
+        try:
+            ssid = run_blocking(self.window, "Looking at your Wi-Fi…", self.m.backend.current_wifi)
+        except Exception:  # noqa: BLE001
+            ssid = None
+        vpns = {n: p.display for n, p in self.profiles.items() if p.is_vpn}
+        dlg = AutoVpnDialog(self.window, self.settings, vpns, ssid)
+        if self.run_dialog(dlg):
+            dlg.save(self.settings)
+            self.auto_state.left_off = None
+            self.m.store.save()
+            self.poll()
 
     # -- kill switch (optional, see vpn.py)
     KS_RETRY_S = 20
@@ -1205,6 +1258,9 @@ class TrayApp(QtCore.QObject if QtCore else object):
         st = self.status.get(name)
         self.busy.add(name)
         self._render()
+        p = self.profiles.get(name)
+        if p is not None and p.is_vpn:
+            autovpn.user_toggled(self.auto_state, connected=not (st and st.active))
         if st and st.active:
             run_bg(lambda: self.m.disconnect(name), lambda r, e: self._toggled(name, None, e, False))
         else:

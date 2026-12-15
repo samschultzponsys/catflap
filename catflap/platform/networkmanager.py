@@ -91,6 +91,15 @@ def vpn_settings(profile: Profile, cfg: PeerConfig | None) -> list[tuple[str, st
     return s
 
 
+def parse_nmcli_wifi(out: str) -> str | None:
+    """The SSID from ``nmcli -t -f ACTIVE,SSID device wifi list`` (":" is escaped as "\\:")."""
+    for line in (out or "").splitlines():
+        active, _, ssid = line.partition(":")
+        if active == "yes" and ssid:
+            return ssid.replace("\\:", ":").replace("\\\\", "\\")
+    return None
+
+
 class NetworkManagerBackend(Backend):
     name = "networkmanager"
     os_vpn_list = True
@@ -193,6 +202,10 @@ class NetworkManagerBackend(Backend):
             return self._dbus().kill_switch_on()
         except Exception:  # noqa: BLE001
             return False
+
+    def current_wifi(self) -> str | None:
+        return parse_nmcli_wifi(self._nmcli("-t", "-f", "ACTIVE,SSID", "device", "wifi", "list",
+                                            "--rescan", "no", check=False))
 
     def dns_config(self) -> list[dict] | None:
         try:

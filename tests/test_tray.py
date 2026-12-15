@@ -981,3 +981,29 @@ def test_kill_switch_blocked_line_and_unblock(qapp, manager, backend, tmp_path, 
     assert "Unblock internet" in card.status.text()
     app._kill_switch_polled(None)
     assert "proton" not in app.errors
+
+
+def test_auto_vpn_connects_on_untrusted_wifi(qapp, manager, backend, tmp_path, monkeypatch):
+    from catflap import autovpn
+    from test_vpn import PROTON_CONF, write
+    manager.import_vpn(write(tmp_path, "protonvpn.conf", PROTON_CONF), "proton")
+    app = tray.TrayApp(qapp, manager)
+    app.timer.stop()
+    jobs = []
+    monkeypatch.setattr(tray, "run_bg", lambda fn, cb: jobs.append((fn, cb)))
+    app.settings.update({autovpn.SETTING: True, autovpn.PROFILE: "proton",
+                         autovpn.TRUSTED: ["Home"]})
+    app.profiles = manager.store.profiles()
+    app.status = manager.status()
+    app._auto_vpn("Home")
+    assert not jobs
+    app._auto_vpn("Cafe")
+    assert "proton" in app.busy and len(jobs) == 1
+    fn, cb = jobs.pop()
+    cb(fn(), None)
+    assert app.auto_state.auto_connected and "proton" in backend.active
+    app.status = manager.status()
+    app._auto_vpn("Home")
+    fn, cb = jobs.pop()
+    cb(fn(), None)
+    assert "proton" not in backend.active

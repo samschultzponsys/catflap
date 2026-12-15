@@ -107,6 +107,11 @@ class Backend(abc.ABC):
     def kill_switch_on(self) -> bool:
         return False
 
+    def current_wifi(self) -> str | None:
+        """The name (SSID) of the Wi-Fi network this computer is on, or None (not on Wi-Fi,
+        or this platform can't tell)."""
+        return None
+
     def dns_config(self) -> list[dict] | None:
         """The system's DNS servers per interface ({interface, nameservers, priority}),
         or None when this platform can't tell (the leak test then skips DNS)."""

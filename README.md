@@ -468,6 +468,7 @@ work.
 |---|---|---|
 | **Settings → Run a leak test when a VPN service connects** | On | See *Leak test* below |
 | **Settings → Kill switch: block the internet if a VPN service drops** | Off | See *Kill switch* below |
+| **Settings → Connect a VPN service on Wi-Fi I don't trust…** | Off | See *Untrusted Wi-Fi* below |
 
 **Leak test.** Right after a VPN service connects, CatFlap checks three things and shows
 the result on its card (*✓ Leak test passed · websites see 185.159.157.12*, or *⚠* and what's
@@ -504,6 +505,21 @@ restart always starts unblocked.
   WireGuard's own *block untunneled traffic*. That also blocks your **sites** while the VPN
   service is on (CatFlap says so if you try to connect one); turn the kill switch off to use
   both. OpenVPN isn't supported on Windows anyway.
+
+**Untrusted Wi-Fi.** In **Settings → Connect a VPN service on Wi-Fi I don't trust…**, tick
+the box, pick the VPN service, and list your trusted networks (**Trust “…”** adds the one
+you're on; **Add another…** types a name). Then:
+
+- On any other Wi-Fi (a café, hotel, airport), CatFlap connects the VPN service by itself
+  within a few seconds and says so.
+- Back on a trusted network, or on a cable, it disconnects it again, but only if CatFlap
+  connected it. A VPN service you connected yourself is never disconnected for you, and if
+  another VPN service is already on, nothing changes.
+- Disconnect it yourself on an untrusted network and CatFlap leaves it off until you join a
+  different network. If connecting fails, it doesn't keep retrying on that network.
+
+The Wi-Fi name comes from NetworkManager on Linux and `netsh wlan show interfaces` on
+Windows. CatFlap only looks at it while this setting is on.
 
 ## How-to guides
 

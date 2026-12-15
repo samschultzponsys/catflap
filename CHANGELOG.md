@@ -3,6 +3,14 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 3.4
+
+- **Optional: connect a VPN service by itself on Wi-Fi you don't trust** (Settings →
+  *Connect a VPN service on Wi-Fi I don't trust…*, off by default). Choose the VPN service
+  and your trusted networks; on any other Wi-Fi it connects, and back home it disconnects
+  again if CatFlap turned it on. Turning it off yourself is respected until you change
+  network.
+
 ## 3.3
 
 - **Optional kill switch for VPN services** (Settings → *Kill switch: block the internet if a

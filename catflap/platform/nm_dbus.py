@@ -430,6 +430,25 @@ class NetworkManagerDBusBackend(Backend):
         ap = self._active_path(KILL_SWITCH_UUID)
         return bool(ap) and self.bus.get(ap, IF_ACTIVE, "State") == ACTIVATED
 
+    def current_wifi(self) -> str | None:
+        try:
+            for ap in self.bus.get(NM_PATH, NM, "ActiveConnections"):
+                try:
+                    if self.bus.get(ap, IF_ACTIVE, "Type") != "802-11-wireless":
+                        continue
+                    if self.bus.get(ap, IF_ACTIVE, "State") != ACTIVATED:
+                        continue
+                    conn = self.bus.get(ap, IF_ACTIVE, "Connection")
+                    (s,) = self.bus.call(conn, IF_CONN, "GetSettings")
+                except BackendError:
+                    continue
+                ssid = _plain(s).get("802-11-wireless", {}).get("ssid")
+                if ssid:
+                    return bytes(ssid).decode("utf-8", "replace")
+        except BackendError:
+            return None
+        return None
+
     def dns_config(self) -> list[dict] | None:
         try:
             conf = self.bus.get(DNS_PATH, IF_DNS, "Configuration")

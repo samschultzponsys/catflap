@@ -193,6 +193,16 @@ exit 0
 """
 
 
+def parse_netsh_wifi(out: str) -> str | None:
+    """The SSID in ``netsh wlan show interfaces``. netsh lists an SSID only while the
+    interface is connected, and the "SSID" label isn't translated (unlike "State")."""
+    for line in (out or "").splitlines():
+        key, sep, value = line.partition(":")
+        if sep and key.strip().upper() == "SSID" and value.strip():
+            return value.strip()
+    return None
+
+
 class WindowsBackend(Backend):
     kill_switch = "full"
     name = "wireguard-windows"
@@ -401,6 +411,10 @@ class WindowsBackend(Backend):
                 except ValueError:
                     pass
         return st
+
+    def current_wifi(self) -> str | None:
+        r = self.run(["netsh", "wlan", "show", "interfaces"])
+        return parse_netsh_wifi(r.stdout) if r.returncode == 0 else None
 
     def local_network(self) -> LocalNetwork:
         ln = LocalNetwork()
