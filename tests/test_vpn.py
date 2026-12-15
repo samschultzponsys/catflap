@@ -507,3 +507,53 @@ def test_kill_switch_nm_settings():
     allow4 = [r for r in s["ipv4"]["routing-rules"] if "to" in r]
     assert [r["to"][1] for r in allow4] == ["185.159.157.1"]
     assert [r["to"][1] for r in s["ipv6"]["routing-rules"] if "to" in r] == ["2001:db8::5"]
+
+
+# ---------------------------------------------------------------- several servers (3.5)
+def test_servers_add_switch_remove(manager, backend, tmp_path):
+    manager.import_vpn(write(tmp_path, "protonvpn-NL-1.conf", PROTON_CONF), "proton")
+    first_host = manager.store.profile("proton").endpoint_host
+    other = PROTON_CONF.replace(first_host, "203.0.113.77")
+    entry = manager.add_server("proton", write(tmp_path, "protonvpn-CH-2.conf", other))
+    p = manager.store.profile("proton")
+    assert [sv["label"] for sv in p.servers] == [first_host, "protonvpn-CH-2"]
+    assert p.server_id == "s1" and entry["host"] == "203.0.113.77"
+    assert manager.connect("proton").ok
+    p = manager.use_server("proton", entry["id"])
+    assert p.endpoint_host == "203.0.113.77" and p.server_id == entry["id"]
+    assert "proton" in backend.active                      # reconnected
+    assert len(p.servers) == 2 and p.label == "Proton VPN"
+    with pytest.raises(CatflapError):
+        manager.remove_server("proton", entry["id"])        # in use
+    manager.remove_server("proton", "s1")
+    assert [sv["id"] for sv in manager.servers("proton")] == [entry["id"]]
+    manager.remove("proton")
+    from catflap.secrets import profile_key
+    assert manager.secrets.get(profile_key("proton", "servers")) is None
+
+
+def test_pick_fastest_on_connect(manager, backend, tmp_path, monkeypatch):
+    manager.import_vpn(write(tmp_path, "protonvpn-NL-1.conf", PROTON_CONF), "proton")
+    first_host = manager.store.profile("proton").endpoint_host
+    entry = manager.add_server("proton", write(tmp_path, "ch.conf",
+                                                PROTON_CONF.replace(first_host, "203.0.113.77")))
+    manager.set_pick_fastest("proton", True)
+    monkeypatch.setattr(manager, "latency", lambda h: 5.0 if h == "203.0.113.77" else 80.0)
+    assert manager.connect("proton").ok
+    assert manager.store.profile("proton").server_id == entry["id"]
+    assert manager.measure_servers("proton") == {"s1": 80.0, entry["id"]: 5.0}
+
+
+def test_cli_vpn_server_and_diagnostics(manager, tmp_path, capsys):
+    from catflap import cli
+    manager.import_vpn(write(tmp_path, "protonvpn.conf", PROTON_CONF), "proton")
+    host = manager.store.profile("proton").endpoint_host
+    f = write(tmp_path, "CH.conf", PROTON_CONF.replace(host, "203.0.113.77"))
+    assert cli.main(["vpn-server", "proton", "add", str(f), "--label", "Zurich"], manager=manager) == 0
+    assert cli.main(["vpn-server", "proton", "use", "s2"], manager=manager) == 0
+    assert cli.main(["vpn-server", "proton", "fastest", "on"], manager=manager) == 0
+    out = capsys.readouterr().out
+    assert "Zurich" in out and "* s2" in out
+    assert manager.store.profile("proton").pick_fastest
+    assert cli.main(["diagnostics"], manager=manager) == 0
+    assert "CatFlap" in capsys.readouterr().out

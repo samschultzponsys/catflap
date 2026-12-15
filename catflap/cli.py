@@ -547,6 +547,39 @@ def cmd_adguard(m: Manager, a, out: Out) -> int:
     return EXIT_OK
 
 
+def cmd_vpn_server(m: Manager, a, out: Out) -> int:
+    a.file = a.server if a.action == "add" else None
+    if a.action == "add":
+        if not a.file:
+            out.say("usage: catflap vpn-server NAME add FILE [--label L]")
+            return EXIT_USAGE
+        e = m.add_server(a.name, a.file, a.label)
+        out.say(f"Saved server {e['label']} ({e['host']}:{e['port']}) as {e['id']}.")
+    elif a.action == "use":
+        p = m.use_server(a.name, a.server)
+        out.say(f"{p.display} now uses {p.endpoint_host}:{p.endpoint_port}.")
+    elif a.action == "remove":
+        m.remove_server(a.name, a.server)
+        out.say(f"Removed {a.server}.")
+    elif a.action == "fastest":
+        m.set_pick_fastest(a.name, a.server != "off")
+        out.say("Pick the fastest server on connect: " + ("off" if a.server == "off" else "on"))
+    p = m.store.profile(a.name)
+    times = m.measure_servers(a.name) if a.action == "ping" else {}
+    for sv in p.servers:
+        ms = times.get(sv["id"], "")
+        ping = "" if ms == "" else ("  no answer" if ms is None else f"  {ms:.0f} ms")
+        mark = "*" if sv["id"] == p.server_id else " "
+        out.say(f"{mark} {sv['id']:<4} {sv['label']:<28} {sv['host']}:{sv['port']}{ping}")
+    if not p.servers:
+        out.say(f"Only the server in use ({p.endpoint_host}). Add more with "
+                f"'catflap vpn-server {a.name} add FILE'.")
+    out.put("servers", p.servers)
+    out.put("in_use", p.server_id)
+    out.put("pick_fastest", p.pick_fastest)
+    return EXIT_OK
+
+
 def cmd_diagnostics(m: Manager, a, out: Out) -> int:
     from . import diagnostics
     text = diagnostics.collect(m)
@@ -584,6 +617,14 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--no-install", action="store_true", help="only store the profile; don't create the OS connection")
         dns_opts(p)
 
+    p = sub.add_parser("vpn-server", help="a VPN service's saved servers: list, ping, add, "
+                       "use, remove, fastest")
+    p.add_argument("name")
+    p.add_argument("action", nargs="?", default="list",
+                   choices=["list", "ping", "add", "use", "remove", "fastest"])
+    p.add_argument("server", nargs="?", help="server id (use/remove), FILE (add), on|off (fastest)")
+    p.add_argument("--label")
+    p.set_defaults(fn=cmd_vpn_server)
     p = sub.add_parser("diagnostics", help="a report for asking for help (no keys or passwords)")
     p.add_argument("-o", "--output", help="save to this file instead of printing")
     p.set_defaults(fn=cmd_diagnostics)

@@ -22,7 +22,7 @@ from .secrets import SecretStore, gateway_key, profile_key
 from .store import Store
 
 GATEWAY_SECRETS = ("api_key", "password")
-PROFILE_SECRETS = ("private_key", "preshared_key", "ovpn_config", "ovpn_password")
+PROFILE_SECRETS = ("private_key", "preshared_key", "ovpn_config", "ovpn_password", "servers")
 
 
 class CatflapError(RuntimeError):
@@ -50,6 +50,13 @@ def read_vpn_file(path: str | Path) -> VpnFile:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as e:
         raise CatflapError(f"couldn't read {path.name}: {e}") from None
+    return read_vpn_text(text, path)
+
+
+def read_vpn_text(text: str, path: str | Path) -> VpnFile:
+    """Like read_vpn_file, for a file's text (``path``: its name, and the folder that
+    files it refers to are in)."""
+    path = Path(path)
     try:
         kind = vpn.detect_type(text)
         if kind == vpn.WIREGUARD:
@@ -587,6 +594,151 @@ class Manager:
         self._hide_entry(p)
         return Outcome(True, profile=p, messages=msgs)
 
+    # ================================================================ VPN servers
+    def servers(self, name: str) -> list[dict]:
+        """A VPN service's saved servers (each: id, label, host, port, tunnel)."""
+        return list(self.store.profile(name).servers)
+
+    def _server_texts(self, name: str) -> dict[str, str]:
+        import json
+        raw = self.secrets.get(profile_key(name, "servers"))
+        try:
+            return json.loads(raw) if raw else {}
+        except ValueError:
+            return {}
+
+    def _save_server_texts(self, name: str, texts: dict[str, str]) -> None:
+        import json
+        self.secrets.set(profile_key(name, "servers"), json.dumps(texts))
+
+    @staticmethod
+    def _server_entry(sid: str, vf: VpnFile, label: str) -> dict:
+        host = vf.config.endpoint_host if vf.tunnel == vpn.WIREGUARD else vf.config.remotes[0].host
+        port = vf.config.endpoint_port if vf.tunnel == vpn.WIREGUARD else vf.config.remotes[0].port
+        return {"id": sid, "label": label, "host": host, "port": port, "tunnel": vf.tunnel}
+
+    def _current_server_text(self, p: Profile) -> str:
+        if p.tunnel == vpn.OPENVPN:
+            return self.secrets.get(profile_key(p.name, "ovpn_config")) or ""
+        cfg = self._peer_config(p)
+        cfg.allowed_ips = ["0.0.0.0/0"]
+        return wgconf.render(cfg)
+
+    def _seed_servers(self, p: Profile) -> Profile:
+        """The server in use becomes the first saved one."""
+        if p.servers:
+            return p
+        text = self._current_server_text(p)
+        vf = read_vpn_text(text, "current.ovpn" if p.tunnel == vpn.OPENVPN else "current.conf")
+        sid = "s1"
+        p.servers = [self._server_entry(sid, vf, p.endpoint_host)]
+        p.server_id = sid
+        self._save_server_texts(p.name, {sid: text})
+        self.store.put_profile(p)
+        self.store.save()
+        return p
+
+    def add_server(self, name: str, path: str | Path, label: str | None = None) -> dict:
+        """Save another server file of the same VPN service (the one in use doesn't change)."""
+        p = self._seed_servers(self.store.profile(name))
+        vf = read_vpn_file(path)
+        text = (vpn.render_ovpn(vf.config) if vf.tunnel == vpn.OPENVPN
+                else Path(path).read_text(encoding="utf-8"))
+        if vf.tunnel == vpn.WIREGUARD:
+            my_pub = keys.public_from_private(vf.config.private_key)
+            for other in self.store.profiles().values():
+                opriv = self.secrets.get(profile_key(other.name, "private_key"))
+                if other.name != name and opriv and keys.public_from_private(opriv) == my_pub:
+                    raise CatflapError(f"this key is already used by '{other.display}'.")
+        texts = self._server_texts(name)
+        n = 1
+        while f"s{n}" in texts or any(sv["id"] == f"s{n}" for sv in p.servers):
+            n += 1
+        sid = f"s{n}"
+        entry = self._server_entry(sid, vf, label or Path(path).stem)
+        texts[sid] = text
+        self._save_server_texts(name, texts)
+        p.servers.append(entry)
+        self.store.put_profile(p)
+        self.store.save()
+        return entry
+
+    def remove_server(self, name: str, sid: str) -> None:
+        p = self.store.profile(name)
+        if sid == p.server_id:
+            raise CatflapError("that server is in use; switch to another one first")
+        p.servers = [sv for sv in p.servers if sv["id"] != sid]
+        texts = self._server_texts(name)
+        texts.pop(sid, None)
+        self._save_server_texts(name, texts)
+        self.store.put_profile(p)
+        self.store.save()
+
+    def use_server(self, name: str, sid: str, reconnect: bool = True) -> Profile:
+        """Switch a VPN service to one of its saved servers (reconnecting if it was on)."""
+        p = self._seed_servers(self.store.profile(name))
+        text = self._server_texts(name).get(sid)
+        if text is None or not any(sv["id"] == sid for sv in p.servers):
+            raise CatflapError("that server isn't saved any more")
+        if sid == p.server_id:
+            return p
+        was_on = self.backend.status(p).active
+        kept = dict(servers=p.servers, server_id=sid, pick_fastest=p.pick_fastest,
+                    created=p.created)
+        entry = next(sv for sv in p.servers if sv["id"] == sid)
+        vf = read_vpn_text(text, "server.ovpn" if entry["tunnel"] == vpn.OPENVPN else "server.conf")
+        pw = self.secrets.get(profile_key(name, "ovpn_password"))
+        if was_on:
+            self.backend.down(p)
+        out = self.import_vpn("", name, label=p.label, color=p.color, username=p.ovpn_username,
+                              password=pw, use_vpn_dns=p.vpn_dns, replace=True, vpn_file=vf)
+        np = out.profile
+        for k, v in kept.items():
+            setattr(np, k, v)
+        if not np.label and p.label:
+            np.label = p.label
+        self.store.put_profile(np)
+        self.store.save()
+        if was_on and reconnect:
+            self.connect(name)
+        return np
+
+    def set_pick_fastest(self, name: str, on: bool) -> None:
+        p = self.store.profile(name)
+        p.pick_fastest = bool(on)
+        self.store.put_profile(p)
+        self.store.save()
+
+    def latency(self, host: str) -> float | None:
+        """Milliseconds for one ping to ``host`` (None: no answer). Not every provider's
+        servers answer ping; those are tried last."""
+        import time
+        t = time.monotonic()
+        try:
+            ok = self.backend.ping(host, 1, 1)
+        except Exception:  # noqa: BLE001
+            ok = False
+        return round((time.monotonic() - t) * 1000, 1) if ok else None
+
+    def measure_servers(self, name: str) -> dict[str, float | None]:
+        import concurrent.futures as cf
+        servers = self.store.profile(name).servers
+        if not servers:
+            return {}
+        with cf.ThreadPoolExecutor(min(8, len(servers))) as ex:
+            futs = {sv["id"]: ex.submit(self.latency, sv["host"]) for sv in servers}
+            return {sid: f.result() for sid, f in futs.items()}
+
+    def _pick_fastest(self, p: Profile) -> Profile:
+        times = self.measure_servers(p.name)
+        answered = {sid: ms for sid, ms in times.items() if ms is not None}
+        if not answered:
+            return p
+        best = min(answered, key=answered.get)
+        if best == p.server_id:
+            return p
+        return self.use_server(p.name, best, reconnect=False)
+
     def _forget(self, name: str) -> None:
         for s in PROFILE_SECRETS:
             self.secrets.delete(profile_key(name, s))
@@ -695,6 +847,8 @@ class Manager:
             return Outcome(False, findings, p)
         mark = self.backend.fwmark
         if p.is_vpn:
+            if p.pick_fastest and len(p.servers) > 1:
+                p = self._pick_fastest(p)
             settings = self.store.settings()
             leak_test = settings.get(leaks.SETTING, True)
             # The address websites see before the VPN is up, to compare with afterwards.

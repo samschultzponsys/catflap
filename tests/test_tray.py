@@ -1007,3 +1007,30 @@ def test_auto_vpn_connects_on_untrusted_wifi(qapp, manager, backend, tmp_path, m
     fn, cb = jobs.pop()
     cb(fn(), None)
     assert "proton" not in backend.active
+
+
+def test_servers_dialog_and_card_link(qapp, manager, backend, tmp_path, monkeypatch):
+    from catflap.ui_vpn import ServersDialog
+    from test_vpn import PROTON_CONF, write
+    manager.import_vpn(write(tmp_path, "protonvpn.conf", PROTON_CONF), "proton")
+    host = manager.store.profile("proton").endpoint_host
+    manager.add_server("proton", write(tmp_path, "CH-2.conf", PROTON_CONF.replace(host, "203.0.113.77")))
+    app = tray.TrayApp(qapp, manager)
+    app.timer.stop()
+    app.profiles = manager.store.profiles()
+    app.status = manager.status()
+    app.show_window()
+    assert f"Server: {host} ▾" in app.window.basic.cards[0].status.text()
+    import catflap.ui_common as uc
+    monkeypatch.setattr(uc, "run_blocking", lambda parent, text, fn: fn())
+    monkeypatch.setattr(manager, "latency", lambda h: 12.0)
+    dlg = ServersDialog(app.window, app, "proton")
+    assert dlg.table.rowCount() == 2 and dlg.table.item(0, 3).text() == "● in use"
+    dlg.measure()
+    assert dlg.table.item(1, 2).text() == "12 ms"
+    dlg.table.selectRow(1)
+    dlg.use()
+    assert manager.store.profile("proton").endpoint_host == "203.0.113.77"
+    assert dlg.table.item(1, 3).text() == "● in use"
+    dlg.fastest.setChecked(True)
+    assert manager.store.profile("proton").pick_fastest

@@ -81,6 +81,10 @@ class SiteCard(_Base):
             kind = ("<span style='color:palette(placeholder-text)'>VPN service"
                     + (" · all internet traffic" if active else "") + "</span> · ")
         html = f"{kind}<span style='color:{color}'>{text}</span>"
+        if p.is_vpn and not busy:
+            cur = next((sv["label"] for sv in p.servers if sv["id"] == p.server_id), "")
+            link = (f"Server: {cur} ▾" if len(p.servers) > 1 and cur else "Servers…")
+            html += f" · <a href='servers'>{link}</a>"
         if err == INFO + vpn.KILL_SWITCH_NOTE:
             html += " <a href='unblock'>Unblock internet</a>"
         leak = leaks.summary(findings or []) if active and p.is_vpn and not busy else None
@@ -338,8 +342,8 @@ class AdvancedView(_Base):
         row = QtWidgets.QHBoxLayout()
         self.site_buttons: dict[str, QtWidgets.QPushButton] = {}
         for text, act in (("Connect / Disconnect", "toggle"), ("Run checks", "check"),
-                          ("Edit…", "edit"), ("Color…", "color"), ("Re-apply settings", "apply"),
-                          ("Remove…", "remove")):
+                          ("Edit…", "edit"), ("Servers…", "servers"), ("Color…", "color"),
+                          ("Re-apply settings", "apply"), ("Remove…", "remove")):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(lambda _=False, a=act: self._emit_site(a))
             row.addWidget(b)
@@ -428,8 +432,10 @@ class AdvancedView(_Base):
     def _show_details(self) -> None:
         n = self.selected_site()
         is_ag = n == ADGUARD and self._adguard is not None
+        prof = self._profiles.get(n) if n and not is_ag else None
         for act, b in self.site_buttons.items():
-            b.setVisible(not is_ag or act in ("toggle", "check"))
+            b.setVisible((not is_ag or act in ("toggle", "check"))
+                         and (act != "servers" or (prof is not None and prof.is_vpn)))
         self.site_buttons["toggle"].setText(
             _AG_VERBS.get(self._adguard["state"], "Turn on") if is_ag else "Connect / Disconnect")
         self.site_buttons["check"].setText("Check HTTPS filtering…" if is_ag else "Run checks")

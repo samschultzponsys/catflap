@@ -261,6 +261,8 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
                 QtWidgets.QMessageBox.information(self, "CatFlap", "Settings re-applied.")
             elif act == "remove":
                 self.remove_site(name)
+            elif act == "servers":
+                a.show_servers(name)
             elif act == "gw-key":
                 key, ok = QtWidgets.QInputDialog.getText(self, "Change API key",
                                                          f"New API key for '{name}':",
@@ -283,8 +285,7 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
         if p.is_vpn:
             label, ok = QtWidgets.QInputDialog.getText(
                 self, "Edit VPN service", "Name (a VPN service always carries all internet "
-                "traffic; to change server, add the new file and remove this one):",
-                text=p.display)
+                "traffic; to change server, use Servers…):", text=p.display)
             if ok and label.strip():
                 m.update_profile(name, label=label.strip())
                 self.app.poll()
@@ -638,6 +639,15 @@ class TrayApp(QtCore.QObject if QtCore else object):
         else:
             self.auto_state.left_off = ssid        # don't keep retrying on this network
         self._toggled(name, res, err, True)
+
+    def show_servers(self, name: str) -> None:
+        from .ui_vpn import ServersDialog
+        if name not in self.profiles or not self.profiles[name].is_vpn:
+            return
+        self.show_window()
+        self.run_dialog(ServersDialog(self.window, self, name))
+        self.profiles = self.m.store.profiles()
+        self._render()
 
     def auto_vpn_dialog(self) -> None:
         from .ui_vpn import AutoVpnDialog

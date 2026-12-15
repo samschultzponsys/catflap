@@ -456,8 +456,15 @@ connection. Windows note: because of the two half routes, WireGuard's own "block
 traffic" isn't used unless you turn on the [kill switch](#optional-extras-for-vpn-services);
 the half routes are what let sites go around the VPN.
 
-Remove a VPN service like a site (red **✕** in the Basic view, or **Remove…**). To change
-server, add the new file and remove the old one.
+Remove a VPN service like a site (red **✕** in the Basic view, or **Remove…**).
+
+**Several servers.** Click **Servers…** on the VPN service's card (or **Servers…** in the
+Advanced view) and **Add server file…** for each extra file from the same provider (other
+countries or cities). The list shows each server's address and, after **Measure ping**, how
+quickly it answers; **Use this server** (or double-click) switches, reconnecting if it was
+on. Once there are two or more, the card says which one is in use (*Server: NL-12 ▾*).
+Every file is kept in the keyring, like the first, and comes along in *Export everything*.
+OpenVPN servers use the same login as the first file.
 
 #### Optional extras for VPN services
 
@@ -469,6 +476,7 @@ work.
 | **Settings → Run a leak test when a VPN service connects** | On | See *Leak test* below |
 | **Settings → Kill switch: block the internet if a VPN service drops** | Off | See *Kill switch* below |
 | **Settings → Connect a VPN service on Wi-Fi I don't trust…** | Off | See *Untrusted Wi-Fi* below |
+| **Servers… → Pick the fastest server each time I connect** (per VPN service) | Off | Before connecting, pings each saved server and uses the quickest. Servers that don't answer ping are skipped; if none answers, the current one is kept |
 
 **Leak test.** Right after a VPN service connects, CatFlap checks three things and shows
 the result on its card (*✓ Leak test passed · websites see 185.159.157.12*, or *⚠* and what's
@@ -949,6 +957,7 @@ Exit codes: `0` ok, `1` error, `2` usage, `3` checks failed.
 | `catflap export FILE [--gateways-only] [--plaintext]` | Export everything, encrypted |
 | `catflap import-bundle FILE [--overwrite] [--no-install]` | Import an export |
 | `catflap suggest-subnet N` | Suggest `10.250.N.0/28` and check it's free |
+| `catflap vpn-server NAME [list \| ping \| add FILE [--label L] \| use ID \| remove ID \| fastest on\|off]` | A VPN service's saved servers (`*` marks the one in use; `ping` measures them) |
 | `catflap diagnostics [-o FILE]` | Print (or save) a report for asking for help; no keys or passwords |
 | `catflap tray [--minimized]` | Start the tray app |
 | `catflap adguard [status]` | AdGuard for Linux: its state (*Protecting*, *Paused…*, *Turned off*), and whether an AdGuard update is available |

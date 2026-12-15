@@ -3,6 +3,13 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 3.5
+
+- **Several servers per VPN service.** *Servers…* on the card (or in the Advanced view) keeps
+  more server files from the same provider, measures their ping and switches between them,
+  reconnecting if it was on. Optional per service: *Pick the fastest server each time I
+  connect* (off by default). Command line: `catflap vpn-server`.
+
 ## 3.4
 
 - **Optional: connect a VPN service by itself on Wi-Fi you don't trust** (Settings →
