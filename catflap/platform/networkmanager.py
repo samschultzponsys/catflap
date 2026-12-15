@@ -174,6 +174,13 @@ class NetworkManagerBackend(Backend):
         from .nm_dbus import NetworkManagerDBusBackend
         return NetworkManagerDBusBackend(self.run).install_openvpn(profile, ovpn_text, password)
 
+    def dns_config(self) -> list[dict] | None:
+        try:
+            from .nm_dbus import NetworkManagerDBusBackend
+            return NetworkManagerDBusBackend(self.run).dns_config()
+        except Exception:  # noqa: BLE001 - no D-Bus: the leak test skips DNS
+            return None
+
     def _delete_by_ifname(self, ifname: str) -> None:
         out = self._nmcli("-t", "-f", "UUID,TYPE,DEVICE,NAME", "connection", "show", check=False)
         for line in out.splitlines():

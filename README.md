@@ -458,6 +458,32 @@ traffic" kill switch isn't used; that's what lets sites go around the VPN.
 Remove a VPN service like a site (red **✕** in the Basic view, or **Remove…**). To change
 server, add the new file and remove the old one.
 
+#### Optional extras for VPN services
+
+Each one is a setting you can turn on or off; nothing here is needed for a VPN service to
+work.
+
+| Setting | Default | What it does |
+|---|---|---|
+| **Settings → Run a leak test when a VPN service connects** | On | See *Leak test* below |
+
+**Leak test.** Right after a VPN service connects, CatFlap checks three things and shows
+the result on its card (*✓ Leak test passed · websites see 185.159.157.12*, or *⚠* and what's
+wrong, also as a notification):
+
+- **Your public address changed.** It asks `api.ipify.org` for the address websites see,
+  before and after connecting. Same address before and after: traffic isn't going through
+  the VPN.
+- **No IPv6 leak.** It asks `api6.ipify.org` too. If your network has IPv6 and websites
+  still see your real IPv6 address, the VPN file has no IPv6 (Proton's default files):
+  download one with IPv6, or turn IPv6 off for that network.
+- **No DNS leak** (Linux). The VPN's DNS servers must be the ones NetworkManager uses for
+  everything that isn't a site's own domain. Skipped when the VPN service is set to use your
+  own DNS.
+
+A failed test never disconnects you; it only tells you. The test adds a few seconds to
+connecting; turn it off to skip it.
+
 ## How-to guides
 
 ### Choose what goes through the tunnel
@@ -826,13 +852,15 @@ the gateway's address to AdGuard's HTTPS exclusions.
   **Settings → Ask again what the close button does** brings the question back.
   Connected sites stay connected either way.
 - **Settings:** *Start CatFlap when I log in*, *Check for updates automatically*,
-  on Linux *Keep sites in the system's VPN list* (see below), and
-  **AdGuard Ad Blocking ▸** (*Show AdGuard's status on the tray icon*, *Check
-  HTTPS filtering…*, *Exclude an app from HTTPS filtering…*).
+  on Linux *Keep sites in the system's VPN list* (see below), *Run a leak test when a VPN
+  service connects* (and the other [VPN service extras](#optional-extras-for-vpn-services)),
+  *Check for other VPN software…* and *Tray icon when connected*. AdGuard has its own
+  **AdGuard** menu.
 - **File:** *Export everything…* and *Import from another computer…* (locked with
   a passphrase).
-- **Help:** *Setup guide…*, *Check for updates…*, and *About* (version, and **how
-  CatFlap was installed**).
+- **Help:** *Setup guide…*, *Check for updates…*, **Copy diagnostics…** (see
+  [Troubleshooting](#copy-diagnostics)), and *About* (version, and **how CatFlap was
+  installed**).
 
 The window picks up changes made with the command line within a few seconds.
 
@@ -884,6 +912,7 @@ Exit codes: `0` ok, `1` error, `2` usage, `3` checks failed.
 | `catflap export FILE [--gateways-only] [--plaintext]` | Export everything, encrypted |
 | `catflap import-bundle FILE [--overwrite] [--no-install]` | Import an export |
 | `catflap suggest-subnet N` | Suggest `10.250.N.0/28` and check it's free |
+| `catflap diagnostics [-o FILE]` | Print (or save) a report for asking for help; no keys or passwords |
 | `catflap tray [--minimized]` | Start the tray app |
 | `catflap adguard [status]` | AdGuard for Linux: its state (*Protecting*, *Paused…*, *Turned off*), and whether an AdGuard update is available |
 | `catflap adguard on \| off` | Turn AdGuard protection on or off |
@@ -1039,6 +1068,17 @@ Run these tasks as the desktop user (`become: false`). Without a desktop session
 also set `CATFLAP_SECRETS=file`.
 
 ## Troubleshooting
+
+### Copy diagnostics
+
+**Help → Copy diagnostics (for asking for help)…** (or `catflap diagnostics`) collects one
+plain-text report and copies it to the clipboard: CatFlap's version and install type, every
+connection's settings and state, the last message for each, CatFlap's settings, AdGuard's
+status, and this computer's routing rules, routes and DNS (Linux: `ip rule`, `ip route`,
+NetworkManager and `resolvectl`; Windows: `route print` and `netsh`). It never contains keys
+or passwords: those stay in the keyring, and anything that looks like a key is replaced by
+`<key>`. It does contain your connections' addresses, so share it only with whoever's
+helping you.
 
 ### Other VPN software
 

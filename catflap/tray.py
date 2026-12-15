@@ -30,7 +30,7 @@ import sys
 import time
 from typing import Any
 
-from . import adguard, autostart, checks, single, update
+from . import adguard, autostart, checks, leaks, single, update
 from .core import Manager
 from .drivers import DRIVERS
 from .model import Profile
@@ -65,6 +65,42 @@ class EditSiteDialog(QtWidgets.QDialog if QtWidgets else object):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         f.addRow(bb)
+
+
+class DiagnosticsDialog(QtWidgets.QDialog if QtWidgets else object):
+    """The diagnostics report, with Copy and Save (no keys or passwords in it)."""
+
+    def __init__(self, parent, text: str):
+        super().__init__(parent)
+        self.setWindowTitle("CatFlap diagnostics")
+        self.resize(760, 540)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.addWidget(QtWidgets.QLabel(
+            "Send this to whoever helps you. It has your connections' settings and this "
+            "computer's routes, but no keys or passwords."))
+        self.text = QtWidgets.QPlainTextEdit(text)
+        self.text.setReadOnly(True)
+        self.text.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
+        lay.addWidget(self.text, 1)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        copy = bb.addButton("Copy to clipboard", QtWidgets.QDialogButtonBox.ActionRole)
+        save = bb.addButton("Save…", QtWidgets.QDialogButtonBox.ActionRole)
+        copy.clicked.connect(self.copy)
+        save.clicked.connect(self.save)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.copy()
+
+    def copy(self) -> None:
+        QtWidgets.QApplication.clipboard().setText(self.text.toPlainText())
+
+    def save(self) -> None:
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save diagnostics",
+                                                        "catflap-diagnostics.txt",
+                                                        "Text files (*.txt)")
+        if path:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(self.text.toPlainText())
 
 
 # ============================================================ main window
@@ -134,6 +170,12 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
                 "On: every site is listed in your system's network/VPN menu all the time.\n"
                 "Off: a site is listed there only while it's connected.")
             self.a_keep_entries.toggled.connect(self.app.set_keep_os_entries)
+        self.a_leak = sm.addAction("Run a leak test when a VPN service connects")
+        self.a_leak.setCheckable(True)
+        self.a_leak.setChecked(self.app.settings.get("vpn_leak_test", True))
+        self.a_leak.setToolTip("Checks that websites see the VPN's address (also over IPv6) and "
+                               "that names are looked up through the VPN. Shown on its card.")
+        self.a_leak.toggled.connect(lambda v: self.app.set_setting("vpn_leak_test", v))
         sm.addAction("Ask again what the close button does",
                      lambda: self.app.set_setting("close_behavior", "ask"))
         sm.addAction("Check for other VPN software…",
@@ -157,6 +199,7 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
         hm = mb.addMenu("&Help")
         hm.addAction("Setup guide…", self.app.first_run)
         hm.addAction("Check for updates…", lambda: self.app.check_updates(interactive=True))
+        hm.addAction("Copy diagnostics (for asking for help)…", self.app.show_diagnostics)
         hm.addAction("About CatFlap", self.about)
         self.set_mode(self.app.settings.get("ui_mode", "basic"), save=False)
 
@@ -1045,6 +1088,20 @@ class TrayApp(QtCore.QObject if QtCore else object):
             if wiz.connect_after:
                 self.toggle(name)
 
+    def show_diagnostics(self) -> None:
+        from . import diagnostics
+        state = {}
+        if self.settings.get("kill_switch_armed"):
+            state["kill switch"] = f"armed for {self.settings.get('kill_switch_armed')}"
+        try:
+            text = run_blocking(self.window, "Collecting diagnostics…",
+                                lambda: diagnostics.collect(self.m, self.errors,
+                                                            self.ag_text or "", state))
+        except Exception as e:  # noqa: BLE001
+            QtWidgets.QMessageBox.warning(self.window, "CatFlap", friendly_error(e))
+            return
+        self.run_dialog(DiagnosticsDialog(self.window, text))
+
     def add_gateway(self) -> None:
         from .ui_wizards import GatewayWizard
         self.show_window()
@@ -1097,6 +1154,9 @@ class TrayApp(QtCore.QObject if QtCore else object):
                                      f"{label}; CatFlap is routing around it.")
                 self.tray.showMessage(f"CatFlap: {label} connected", codes["local-overlap"].message,
                                       QtWidgets.QSystemTrayIcon.Information, 8000)
+            elif connecting and (leak := leaks.summary(res.findings if res else [])) and not leak[0]:
+                self.tray.showMessage(f"CatFlap: {label} connected, but…", leak[1],
+                                      QtWidgets.QSystemTrayIcon.Warning, 10000)
             else:
                 self.tray.showMessage("CatFlap", f"{label} {'connected' if connecting else 'disconnected'}",
                                       QtWidgets.QSystemTrayIcon.Information, 3000)

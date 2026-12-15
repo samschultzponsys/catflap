@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from . import bundle, checks, keys, netutil, safety, vpn, wgconf
+from . import bundle, checks, keys, leaks, netutil, safety, vpn, wgconf
 from .drivers import DriverError, GatewayConfig, NotSupported, get_driver_class
 from .drivers.base import Driver
 from .model import PALETTE, Network, PeerConfig, Profile, Site
@@ -694,11 +694,18 @@ class Manager:
             return Outcome(False, findings, p)
         mark = self.backend.fwmark
         if p.is_vpn:
+            settings = self.store.settings()
+            leak_test = settings.get(leaks.SETTING, True)
+            # The address websites see before the VPN is up, to compare with afterwards.
+            before = self.public_addresses() if leak_test else None
             if not p.backend_id or p.installed_mark != mark:
                 p = self._install_vpn(p)
             self.backend.up(p)
             self.backend.wait_active(p, 30 if p.tunnel == vpn.OPENVPN else 10)
-            return self._after_up(p, findings, keep_on_failure, excluded=[])
+            out = self._after_up(p, findings, keep_on_failure, excluded=[])
+            if out.ok and before is not None:
+                out.findings += self.leak_test(p, before)
+            return out
         # Same addresses here as at the site? Route around the local router (#8).
         routes, excluded = checks.conflict_safe_routes(p.routes, self.backend.local_network(), p.ifname)
         # Single addresses another connected site already routes (e.g. both sites' VPN
@@ -728,6 +735,23 @@ class Manager:
             self.backend.down(p)
             self._hide_entry(p)
         return Outcome(ok, findings, p)
+
+    def public_addresses(self) -> leaks.Addresses:
+        settings = self.store.settings()
+        return leaks.public_addresses(ip4_url=settings.get("public_ip_url", leaks.IP4_URL),
+                                      ip6_url=settings.get("public_ip6_url", leaks.IP6_URL))
+
+    def leak_test(self, p: Profile, before: leaks.Addresses) -> list[checks.Finding]:
+        """Compare what websites see now with ``before`` and check DNS (see leaks.py)."""
+        import time
+        time.sleep(float(self.store.settings().get("leak_test_delay", 1)))  # DNS settles
+        after = self.public_addresses()
+        sites = {o.ifname for o in self.store.profiles().values() if not o.is_vpn}
+        try:
+            dns = self.backend.dns_config()
+        except Exception:  # noqa: BLE001 - the DNS part is skipped, not the whole test
+            dns = None
+        return leaks.address_findings(p, before, after) + leaks.dns_findings(p, dns, sites)
 
     def _install_routes(self, p: Profile, routes: list[str]) -> Profile:
         """(Re)create the OS connection with these routes, keeping the profile's own."""

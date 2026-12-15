@@ -3,6 +3,20 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 3.2
+
+- **Leak test for VPN services** (Settings → *Run a leak test when a VPN service connects*,
+  on by default). After connecting, CatFlap checks that websites see a new address, that
+  IPv6 doesn't go around the VPN, and (Linux) that names are looked up through the VPN.
+  The result is on the card, and a notification says what's wrong if something is.
+- **Help → Copy diagnostics…** and `catflap diagnostics`: one report with versions,
+  connections, settings, routes and DNS for asking for help, with keys and passwords left
+  out.
+- **Fixed (Flatpak): sites made before 2.9 could send their traffic through a VPN service.**
+  The Flatpak's NetworkManager connection code didn't report that it marks CatFlap's tunnels,
+  so older sites were never re-created with the mark. They now are, once, at their next
+  connect.
+
 ## 3.1
 
 - **Fixed: the update check looked in the wrong place.** It asked GitHub about the

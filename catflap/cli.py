@@ -547,6 +547,19 @@ def cmd_adguard(m: Manager, a, out: Out) -> int:
     return EXIT_OK
 
 
+def cmd_diagnostics(m: Manager, a, out: Out) -> int:
+    from . import diagnostics
+    text = diagnostics.collect(m)
+    if a.output:
+        with open(a.output, "w", encoding="utf-8") as f:
+            f.write(text)
+        out.say(f"Saved to {a.output}")
+    else:
+        out.say(text.rstrip())
+    out.put("report", text)
+    return EXIT_OK
+
+
 def cmd_tray(m: Manager, a, out: Out) -> int:
     from .tray import main as tray_main
     return tray_main((["--minimized"] if a.minimized else [])
@@ -571,6 +584,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--no-install", action="store_true", help="only store the profile; don't create the OS connection")
         dns_opts(p)
 
+    p = sub.add_parser("diagnostics", help="a report for asking for help (no keys or passwords)")
+    p.add_argument("-o", "--output", help="save to this file instead of printing")
+    p.set_defaults(fn=cmd_diagnostics)
     p = sub.add_parser("version", help="show version and how catflap was installed")
     p.set_defaults(fn=cmd_version)
     p = sub.add_parser("update", help="check for updates and update")

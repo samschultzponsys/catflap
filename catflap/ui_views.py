@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import leaks
 from .drivers import DRIVERS
 from .model import Profile
 from .ui_common import (AMBER, GREEN, GREY, RED, QtCore, QtGui, QtWidgets, Qt, dot_pixmap,
@@ -67,7 +68,8 @@ class SiteCard(_Base):
         self.remove.clicked.connect(lambda: self.view.removeRequested.emit(self.name))
         lay.addWidget(self.remove, 0, Qt.AlignVCenter)
 
-    def set_data(self, p: Profile, st: Any, err: str | None, busy: bool) -> None:
+    def set_data(self, p: Profile, st: Any, err: str | None, busy: bool,
+                 findings: list | None = None) -> None:
         self.name = p.name
         active = bool(st and st.active)
         self.dot.setPixmap(dot_pixmap(p.color or GREY, active, 22))
@@ -77,7 +79,13 @@ class SiteCard(_Base):
         if p.is_vpn:
             kind = ("<span style='color:palette(placeholder-text)'>VPN service"
                     + (" · all internet traffic" if active else "") + "</span> · ")
-        self.status.setText(f"{kind}<span style='color:{color}'>{text}</span>")
+        html = f"{kind}<span style='color:{color}'>{text}</span>"
+        leak = leaks.summary(findings or []) if active and p.is_vpn and not busy else None
+        if leak:
+            ok, line = leak
+            html += (f"<br><span style='color:{GREEN if ok else AMBER}'>"
+                     f"{'✓' if ok else '⚠'} {line}</span>")
+        self.status.setText(html)
         self.button.setText("Disconnect" if active else "Connect")
         self.button.setEnabled(not busy)
         self.button.setDefault(not active)
@@ -263,7 +271,7 @@ class BasicView(_Base):
 
     def update_data(self, profiles: dict[str, Profile], status: dict[str, Any],
                     errors: dict[str, str], busy: set[str], adguard: dict | None = None,
-                    **_: Any) -> None:
+                    checks: dict[str, list] | None = None, **_: Any) -> None:
         # Sites first, then VPN services, then AdGuard (the last card).
         items = sorted(profiles.values(), key=lambda p: (p.is_vpn, p.display.lower()))
         self.stack.setCurrentIndex(1 if items or adguard else 0)
@@ -281,7 +289,8 @@ class BasicView(_Base):
             c.setParent(None)
             c.deleteLater()
         for card, p in zip(self.cards, items):
-            card.set_data(p, status.get(p.name), errors.get(p.name), p.name in busy)
+            card.set_data(p, status.get(p.name), errors.get(p.name), p.name in busy,
+                          (checks or {}).get(p.name))
 
 
 class AdvancedView(_Base):

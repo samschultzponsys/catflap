@@ -358,3 +358,77 @@ def test_old_site_reinstalled_once_to_mark_packets(manager, backend):
     backend.calls.clear()
     assert manager.connect("home").ok
     assert ("install", "home") not in backend.calls
+
+
+# ---------------------------------------------------------------- leak test (3.2)
+from catflap import diagnostics, leaks  # noqa: E402
+
+
+def test_leak_addresses_changed_and_ipv6_leak():
+    p = vpn_profile()
+    f = leaks.address_findings(p, leaks.Addresses("1.1.1.1", "2001:db8::1"),
+                               leaks.Addresses("9.9.9.9", "2001:db8::1"))
+    codes = {x.code: x.level for x in f}
+    assert codes == {"leak-ip": "ok", "leak-ipv6": "warning"}
+    ok, line = leaks.summary(f)
+    assert not ok and "IPv6 leak" in line
+
+
+def test_leak_same_address_warns():
+    f = leaks.address_findings(vpn_profile(), leaks.Addresses("1.1.1.1"), leaks.Addresses("1.1.1.1"))
+    assert f[0].level == "warning" and "real address" in f[0].message
+
+
+def test_leak_summary_passed():
+    p = vpn_profile()
+    f = leaks.address_findings(p, leaks.Addresses("1.1.1.1"), leaks.Addresses("9.9.9.9"))
+    f += leaks.dns_findings(p, [{"interface": p.ifname, "nameservers": ["10.2.0.1"], "priority": -50},
+                                {"interface": "wlan0", "nameservers": ["192.168.1.1"], "priority": 600}],
+                            set())
+    assert leaks.summary(f) == (True, "Leak test passed · websites see 9.9.9.9")
+
+
+def test_leak_dns():
+    p = vpn_profile()
+    assert leaks.dns_findings(p, None, set()) == []
+    assert leaks.dns_findings(p, [], set())[0].level == "warning"
+    rival = [{"interface": p.ifname, "nameservers": ["10.2.0.1"], "priority": 50},
+             {"interface": "wlan0", "nameservers": ["192.168.1.1"], "priority": 50},
+             {"interface": "wg-site", "nameservers": ["10.0.0.1"], "priority": -100}]
+    assert "wlan0" in leaks.dns_findings(p, rival, {"wg-site"})[0].message
+    assert leaks.dns_findings(vpn_profile(vpn_dns=False), [], set())[0].level == "info"
+
+
+def test_public_addresses_ignores_ipv4_answer_for_ipv6():
+    a = leaks.public_addresses(lambda url: "5.5.5.5")
+    assert a.ip4 == "5.5.5.5" and a.ip6 is None
+
+
+def test_redact_keys_and_passwords():
+    key = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk="
+    text = diagnostics.redact(f"peer {key} x\nvpn.secrets.password: hunter2\n")
+    assert key not in text and "hunter2" not in text and "<key>" in text
+
+
+def test_connect_runs_leak_test(manager, tmp_path, monkeypatch):
+    manager.import_vpn(write(tmp_path, "protonvpn-NL-1.conf", PROTON_CONF), "proton")
+    manager.store.settings()["vpn_leak_test"] = True
+    seen = iter([leaks.Addresses("1.1.1.1"), leaks.Addresses("9.9.9.9")])
+    monkeypatch.setattr(manager, "public_addresses", lambda: next(seen))
+    out = manager.connect("proton")
+    assert out.ok
+    assert leaks.summary(out.findings)[0] is True
+
+
+def test_diagnostics_collect(manager, tmp_path):
+    manager.import_vpn(write(tmp_path, "protonvpn-NL-1.conf", PROTON_CONF), "proton")
+    text = diagnostics.collect(manager, {"proton": "boom"})
+    assert "CatFlap" in text and "VPN service, wireguard" in text and "boom" in text
+    from catflap.secrets import profile_key
+    assert manager.secrets.get(profile_key("proton", "private_key")) not in text
+
+
+def test_both_linux_backends_mark_packets():
+    from catflap.platform.nm_dbus import NetworkManagerDBusBackend
+    assert NetworkManagerDBusBackend(lambda c: None, bus=object()).fwmark == vpn.FWMARK
+    assert NetworkManagerBackend(lambda c: None).fwmark == vpn.FWMARK

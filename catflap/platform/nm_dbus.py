@@ -119,6 +119,20 @@ class JeepneyBus:
         return value
 
 
+DNS_PATH = "/org/freedesktop/NetworkManager/DnsManager"
+IF_DNS = "org.freedesktop.NetworkManager.DnsManager"
+
+
+def dns_entries(conf) -> list[dict]:
+    """NetworkManager's DnsManager Configuration (aa{sv}) as plain dicts."""
+    out = []
+    for e in conf or []:
+        d = {k: (v[1] if isinstance(v, tuple) and len(v) == 2 else v) for k, v in e.items()}
+        out.append({"interface": d.get("interface", ""), "nameservers": list(d.get("nameservers", [])),
+                    "priority": int(d.get("priority", 0)), "vpn": bool(d.get("vpn", False))})
+    return out
+
+
 def _ip4_u32(ip: str) -> int:
     # NetworkManager's legacy "ipv4.dns" is an array of uint32 in network byte order.
     return struct.unpack("=I", socket.inet_aton(ip))[0]
@@ -251,6 +265,7 @@ def build_openvpn_settings(profile: Profile, data: dict[str, str], password: str
 class NetworkManagerDBusBackend(Backend):
     name = "networkmanager-dbus"
     os_vpn_list = True
+    fwmark = vpn.FWMARK
 
     def __init__(self, runner=run, bus: Bus | None = None):
         super().__init__(runner)
@@ -367,6 +382,13 @@ class NetworkManagerDBusBackend(Backend):
         except (OSError, ValueError):
             pass
         return st
+
+    def dns_config(self) -> list[dict] | None:
+        try:
+            conf = self.bus.get(DNS_PATH, IF_DNS, "Configuration")
+        except BackendError:
+            return None
+        return dns_entries(conf)
 
     def local_network(self) -> LocalNetwork:
         ln = LocalNetwork()

@@ -92,6 +92,11 @@ class Backend(abc.ABC):
                            "WireGuard version of the file from your VPN provider instead "
                            "(Proton VPN, AirVPN, Mullvad and most others offer one).")
 
+    def dns_config(self) -> list[dict] | None:
+        """The system's DNS servers per interface ({interface, nameservers, priority}),
+        or None when this platform can't tell (the leak test then skips DNS)."""
+        return None
+
     @abc.abstractmethod
     def remove(self, profile: Profile) -> None: ...
 
