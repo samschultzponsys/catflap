@@ -922,3 +922,37 @@ def test_no_system_vpn_list_setting_on_windows_style_backend(qapp, manager):
     app = tray.TrayApp(qapp, manager)
     app.timer.stop()
     assert not hasattr(app.window, "a_keep_entries")
+
+
+def test_dead_tunnel_warns_and_reconnects(qapp, manager, backend, monkeypatch):
+    from catflap.platform.base import TunnelStatus
+    manager.provision("home-gw", "home", ["LAN"], device="d", label="Home")
+    app = tray.TrayApp(qapp, manager)
+    app.timer.stop()
+    app.set_setting("auto_reconnect", False)
+    msgs = []
+    monkeypatch.setattr(app.tray, "showMessage", lambda *a, **k: msgs.append(a))
+    clock = [1000.0]
+    monkeypatch.setattr(tray.time, "time", lambda: clock[0])
+    monkeypatch.setattr(tray.health.time, "time", lambda: clock[0])
+    profiles = manager.store.profiles()
+    app._polled((profiles, {"home": TunnelStatus(True, 100, 100)}), None)
+    clock[0] += 200
+    app._polled((profiles, {"home": TunnelStatus(True, 100, 900)}), None)
+    assert app.stale == {"home"} and "stopped answering" in msgs[-1][0]
+    labels = [a.text() for a in app.menu.actions()]
+    assert "Home: ⚠ Not answering  (Connect)" in labels or any("Not answering" in t for t in labels)
+    assert any(t.strip() == "Reconnect Home" for t in labels)
+    asked = []
+    monkeypatch.setattr(app, "reconnect", lambda n: asked.append(n))
+    app._message_clicked()
+    assert asked == ["home"]
+    # With automatic reconnect on, it reconnects by itself (once per 10 minutes).
+    app.stale = set()
+    app.health.forget("home")
+    app.set_setting("auto_reconnect", True)
+    app._polled((profiles, {"home": TunnelStatus(True, 100, 100)}), None)
+    clock[0] += 200
+    app._polled((profiles, {"home": TunnelStatus(True, 100, 900)}), None)
+    wait_for(qapp, lambda: asked == ["home", "home"])
+    assert "Copy diagnostics" in labels

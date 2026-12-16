@@ -631,8 +631,17 @@ button. With no sites yet, it shows a big **Add your first site** button.
     disconnect it; each shows a short status (*Connected*, *Not connected*,
     *You're here*…). The menu also has **Add a site…**, **Open CatFlap**,
     **Check for updates…** (it reads **Update to X.Y…** once a newer version is
-    known) and **Quit**.
+    known), **Copy diagnostics** and **Quit**.
 - **Notifications** on connect, disconnect and failure, with the reason in plain words.
+- **A site that stops answering.** WireGuard stays "connected" even when the router no
+  longer replies (its address changed, it restarted, or the internet dropped at one
+  end). When nothing has come back from a connected site for 3 minutes, CatFlap shows
+  *⚠ Not answering* for it and reconnects it (at most every 10 minutes). Turn that off
+  under **Settings → Reconnect a site that stops answering**; you then get a
+  notification and a **Reconnect** item in the tray menu instead.
+- **Copy diagnostics** puts a report on the clipboard for a bug report: versions, how
+  CatFlap was installed, each site's state and the end of the log. Keys, passwords,
+  tokens and router addresses are removed. `catflap diagnostics` prints the same.
 
 ### AdGuard Ad Blocking (Linux)
 
@@ -652,6 +661,25 @@ tray controls the AdGuard Windows app has. Nothing appears if it isn't installed
 
 Hovering the icon says the same in words (*AdGuard: Paused, 8 min left*).
 **Settings → AdGuard Ad Blocking → Show AdGuard's status on the tray icon** hides the shield.
+
+**Why am I still seeing ads?** (tray → **AdGuard ▸**, or `catflap adguard ads-check`).
+AdGuard for Linux comes with much less switched on than the Windows app, so the same
+license blocks fewer ads. This check compares your settings with the Windows app's and
+offers a fix for each difference (**Fix all** does them together; `catflap adguard ads-fix`
+from a terminal). Restart your browsers afterwards.
+
+| Check | Why it matters |
+|---|---|
+| Automatic proxy mode | AdGuard's Linux default is *manual*: only apps set to use its proxy are filtered, so browsers aren't, and HTTP/3 bypasses it |
+| Ad blocking and HTTPS filtering on | Nearly every ad comes over HTTPS |
+| Filter lists: Base, Tracking Protection, URL Tracking, Quick Fixes | What the Windows app turns on; Quick Fixes keeps YouTube blocking working |
+| Search ads (Useful Ads filter) | Shown as information: it allows search ads on purpose |
+| AdGuard Extra | Stops sites that re-insert ads after they're blocked |
+| HTTP/3 blocked | Chrome-family browsers won't accept AdGuard's certificate over HTTP/3; blocked, they use HTTP/2, which is filtered |
+| DNS filtering with the AdGuard DNS filter | Blocks ad servers for every app, and lets AdGuard block Encrypted Client Hello |
+| Encrypted Client Hello blocked | ECH hides the page from AdGuard, which then passes it through unfiltered |
+| Firefox / Chrome own encrypted DNS | Goes around AdGuard's DNS; CatFlap switches Firefox's off (in `user.js`); Chrome's you turn off in its settings |
+| Browsers AdGuard doesn't know | Zen, Floorp, Thorium… aren't in AdGuard's browser list, so their HTTPS isn't filtered; CatFlap adds the running ones |
 
 **Tray menu:**
 
@@ -848,6 +876,7 @@ Each item maps to a numbered problem in [docs/TEST-CHECKLIST.md](docs/TEST-CHECK
 | Keyring fallback (`CATFLAP_SECRETS=file`) | `~/.config/catflap/secrets.json` (0600) | same folder |
 | The live connection | NetworkManager connection `catflap <name>` | `%LOCALAPPDATA%\catflap\tunnels\cf-<name>.conf` + tunnel service `WireGuardTunnel$cf-<name>` |
 | WireGuard engine | – (NetworkManager has WireGuard built in) | `C:\Program Files\CatFlap\WireGuard\` (`wireguard.exe`, `wg.exe`) |
+| Log file | `~/.local/state/catflap/catflap.log`; Flatpak: `~/.var/app/io.github.samschultzponsys.CatFlap/.local/state/catflap/` | `%LOCALAPPDATA%\CatFlap\logs\catflap.log` |
 
 Private keys are generated on the device. With `provision`, the gateway only
 ever sees the public key.

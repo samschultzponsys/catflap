@@ -290,7 +290,10 @@ if QtCore is not None:
             except Exception as e:  # noqa: BLE001 - reported to the UI
                 traceback.print_exc()
                 result, err = None, e
-            self.sig.done.emit(result, err)
+            try:
+                self.sig.done.emit(result, err)
+            except RuntimeError:        # the app quit while this ran: nobody to tell
+                _JOBS.discard(self)
 
         def _finish(self, result: Any, err: Any) -> None:
             try:

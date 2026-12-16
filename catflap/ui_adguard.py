@@ -62,24 +62,29 @@ class ExcludeDialog(_Dialog):
 
 
 class HttpsCheckDialog(_Dialog):
-    """One row per place that has to trust AdGuard's certificate, each with a Fix button."""
+    """One row per check, each with a Fix button. Used for the HTTPS filtering check and,
+    with ``kind="ads"``, for "Why am I still seeing ads?"."""
 
-    def __init__(self, ag: "adguard.AdGuard", report: "adguard.Report", parent=None):
+    def __init__(self, ag: "adguard.AdGuard", report: "adguard.Report", parent=None, kind: str = "https"):
         super().__init__(parent)
-        self.ag, self.report = ag, report
+        self.ag, self.report, self.kind = ag, report, kind
         self.rerun = False
         self.messages: list[str] = []
-        self.setWindowTitle("AdGuard HTTPS filtering")
+        ads = kind == "ads"
+        self.setWindowTitle("AdGuard: why am I still seeing ads?" if ads else "AdGuard HTTPS filtering")
         self.resize(720, 560)
         lay = QtWidgets.QVBoxLayout(self)
         n = len(report.problems)
-        intro = QtWidgets.QLabel(
-            "<h3 style='margin:0'>" + (f"{n} thing{'s' if n != 1 else ''} to fix" if n else
-                                       "Nothing to fix") + "</h3>"
+        head = ("<h3 style='margin:0'>" + (f"{n} thing{'s' if n != 1 else ''} to fix" if n else
+                                           "Nothing to fix") + "</h3>")
+        intro = QtWidgets.QLabel(head + (
+            "AdGuard for Linux comes with much less switched on than AdGuard for Windows. Each row "
+            "below is a difference that lets ads through. Fixes use AdGuard's own settings and "
+            "restart it; restart your browsers afterwards." if ads else
             "HTTPS filtering lets AdGuard block ads inside encrypted connections by re-signing them "
             "with its own certificate. Every place below must trust that certificate, or sites and "
             "apps show certificate errors. Apps that refuse any stand-in certificate must be "
-            "excluded instead.")
+            "excluded instead."))
         intro.setWordWrap(True)
         lay.addWidget(intro)
         area = QtWidgets.QScrollArea()
@@ -106,6 +111,11 @@ class HttpsCheckDialog(_Dialog):
         area.setWidget(inner)
         lay.addWidget(area, 1)
         bb = QtWidgets.QHBoxLayout()
+        fixable = [c for c in report.problems if c.fix]
+        if ads and len(fixable) > 1:
+            allb = QtWidgets.QPushButton(f"Fix all {len(fixable)}")
+            allb.clicked.connect(self.fix_all)
+            bb.addWidget(allb)
         ex = QtWidgets.QPushButton("Exclude an app…")
         ex.clicked.connect(self.exclude)
         bb.addWidget(ex)
@@ -127,10 +137,25 @@ class HttpsCheckDialog(_Dialog):
         self.rerun = True
         self.accept()
 
+    def _apply(self, c: "adguard.Check") -> str:
+        if self.kind == "ads":
+            from . import adguard_ads
+            return adguard_ads.apply(self.ag, c)
+        return adguard.apply_fix(self.ag, c, self.report)
+
+    def fix_all(self) -> None:
+        from . import adguard_ads
+        try:
+            lines = run_blocking(self, "Fixing…", lambda: adguard_ads.apply_all(self.ag, self.report))
+        except Exception as e:  # noqa: BLE001
+            QtWidgets.QMessageBox.warning(self, "AdGuard", friendly_error(e))
+            return
+        QtWidgets.QMessageBox.information(self, "AdGuard", "\n\n".join(lines) or "Nothing to fix.")
+        self.again()
+
     def fix(self, c: "adguard.Check") -> None:
         try:
-            msg = run_blocking(self, f"Fixing {c.title}…",
-                               lambda: adguard.apply_fix(self.ag, c, self.report))
+            msg = run_blocking(self, f"Fixing {c.title}…", lambda: self._apply(c))
         except Exception as e:  # noqa: BLE001
             QtWidgets.QMessageBox.warning(self, "AdGuard", friendly_error(e))
             return

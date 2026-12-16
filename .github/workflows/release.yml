@@ -98,6 +98,15 @@ jobs:
           python3-keyring python3-cryptography
       # dist tag left out so the file is simply catflap-X.Y-1.noarch.rpm
       - run: rpmbuild -bb packaging/rpm/catflap.spec --define "_sourcedir $PWD/dist" --define "_rpmdir $PWD/rpm" --define "dist %{nil}"
+      # Install the RPM and start the tray app for a few seconds: a crash at start-up
+      # stops the release instead of reaching people.
+      - name: Start the installed app
+        shell: bash
+        run: |
+          dnf install -y -q ./rpm/noarch/*.rpm python3-pyside6 mesa-libEGL
+          cd /tmp
+          QT_QPA_PLATFORM=offscreen CATFLAP_SMOKE_TEST=5 timeout 120 catflap-tray 2>&1 | tee smoke.log
+          grep -q "smoke test ok" smoke.log
       - uses: actions/upload-artifact@v4
         with:
           name: rpm
@@ -124,6 +133,17 @@ jobs:
             packaging/flatpak/io.github.samschultzponsys.CatFlap.yml
           flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
             repo "catflap-${v}.flatpak" io.github.samschultzponsys.CatFlap master
+      # Install the bundle and start it the way people do. 2.2-2.6 built fine but crashed
+      # on start (PySide6 in the Flatpak has no QtNetwork); this would have caught it.
+      - name: Start the built app
+        shell: bash
+        run: |
+          v="${{ needs.meta.outputs.version }}"
+          sudo apt-get install -y -q dbus
+          flatpak install --user -y --noninteractive "catflap-${v}.flatpak"
+          timeout 180 dbus-run-session -- flatpak run --env=QT_QPA_PLATFORM=offscreen \
+            --env=CATFLAP_SMOKE_TEST=5 io.github.samschultzponsys.CatFlap 2>&1 | tee smoke.log
+          grep -q "smoke test ok" smoke.log
       - uses: actions/upload-artifact@v4
         with:
           name: flatpak
@@ -148,6 +168,15 @@ jobs:
           python packaging/windows/make_ico.py packaging/windows/catflap.ico
           pyinstaller --noconfirm packaging/windows/catflap.spec
           dist\CatFlap\catflap-cli.exe version
+      - name: Start CatFlap.exe
+        shell: pwsh
+        run: |
+          $env:CATFLAP_SMOKE_TEST = "5"
+          $p = Start-Process dist\CatFlap\CatFlap.exe -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "CatFlap.exe didn't finish its start-up test" }
+          $log = Join-Path $env:LOCALAPPDATA "CatFlap\logs\catflap.log"
+          Get-Content $log -Tail 20
+          if (-not (Select-String -Path $log -Pattern "smoke test ok" -Quiet)) { throw "CatFlap.exe failed to start" }
       - name: Smoke test the tunnel backend on real Windows
         timeout-minutes: 8
         shell: pwsh

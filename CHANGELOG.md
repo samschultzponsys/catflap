@@ -3,6 +3,31 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 2.8
+
+- **"Why am I still seeing ads?"** (tray → AdGuard). AdGuard for Linux comes with far less
+  switched on than AdGuard for Windows. This new check compares the two and fixes each
+  difference with one click (or *Fix all*; `catflap adguard ads-check` / `ads-fix` from a
+  terminal): manual proxy mode (AdGuard's Linux default, which leaves browsers unfiltered),
+  ad blocking or HTTPS filtering off, missing filter lists (Base, Tracking Protection, URL
+  Tracking, Quick Fixes), AdGuard Extra off, HTTP/3 that Chrome-family browsers won't let
+  AdGuard filter, DNS filtering and Encrypted Client Hello blocking off, Firefox's and
+  Chrome's own encrypted DNS, and browsers missing from AdGuard's browser list.
+- **A site that stops answering gets reconnected.** WireGuard stays "connected" even when
+  the router no longer replies (its address changed, or the internet dropped at one end).
+  CatFlap now notices when nothing has come back for 3 minutes, says so on the tray menu
+  and reconnects it (Settings → *Reconnect a site that stops answering*, on by default).
+- **Copy diagnostics** (tray menu and Help menu, or `catflap diagnostics`): versions, how
+  CatFlap was installed, each site's state and the end of the log, with keys, passwords,
+  tokens and router addresses removed. Paste it into a bug report.
+- **A log file, and a message when CatFlap can't start.** CatFlap keeps a log
+  (`~/.local/state/catflap/catflap.log`, or `~/.var/app/io.github.samschultzponsys.CatFlap/.local/state/catflap/`
+  in the Flatpak, `%LOCALAPPDATA%\CatFlap\logs` on Windows). If it fails to start, a
+  notification says why and where the log is, instead of nothing happening.
+- **Releases are started before they're published.** The release pipeline now installs the
+  Flatpak, the RPM and the Windows app and starts each one; a crash stops the release.
+  2.2–2.6 would have been caught this way.
+
 ## 2.7
 
 - **The Flatpak opens again.** Since 2.2 the Flatpak crashed as it started (`cannot import

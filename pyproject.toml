@@ -29,7 +29,7 @@ test = ["pytest>=7"]
 catflap = "catflap.cli:main"
 
 [project.gui-scripts]
-catflap-tray = "catflap.tray:main"
+catflap-tray = "catflap.launch:tray"
 
 [project.urls]
 Homepage = "https://github.com/samschultzponsys/vpn-catflap"

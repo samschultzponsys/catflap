@@ -464,6 +464,25 @@ def cmd_adguard(m: Manager, a, out: Out) -> int:
     from . import adguard
     ag = adguard.AdGuard()
     settings = m.store.settings()
+    if a.action in ("ads-check", "ads-fix"):
+        from . import adguard_ads
+        rep = adguard_ads.blocking_report(ag)
+        if a.action == "ads-fix":
+            try:
+                for line in adguard_ads.apply_all(ag, rep):
+                    out.say(line)
+            except adguard.NeedsTerminal as e:
+                raise CatflapError("AdGuard needs your password: run '" + " ".join(e.argv)
+                                   + "' in a terminal") from None
+            rep = adguard_ads.blocking_report(ag)
+        marks = {adguard.OK: "ok  ", adguard.BAD: "FIX ", adguard.INFO: "info"}
+        for c in rep.checks:
+            out.say(f"[{marks[c.result]}] {c.title}: {c.detail}")
+        if rep.problems and a.action == "ads-check" and any(c.fix for c in rep.problems):
+            out.say("Fix these with: catflap adguard ads-fix")
+        out.put("checks", [{"title": c.title, "result": c.result, "detail": c.detail,
+                            "fix": c.fix, "target": c.target} for c in rep.checks])
+        return EXIT_CHECKS if rep.problems else EXIT_OK
     if a.action == "https-check":
         rep = adguard.https_report(ag, m.store.gateways())
         marks = {adguard.OK: "ok  ", adguard.BAD: "FIX ", adguard.INFO: "info"}
@@ -515,8 +534,22 @@ def cmd_adguard(m: Manager, a, out: Out) -> int:
     return EXIT_OK
 
 
+def cmd_diagnostics(m: Manager, a, out: Out) -> int:
+    from . import diagnostics
+    st = {}
+    for n, p in m.store.profiles().items():
+        try:
+            st[n] = m.backend.status(p)
+        except Exception:  # noqa: BLE001
+            st[n] = None
+    text = diagnostics.collect(m, st)
+    out.say(text)
+    out.put("diagnostics", text)
+    return EXIT_OK
+
+
 def cmd_tray(m: Manager, a, out: Out) -> int:
-    from .tray import main as tray_main
+    from .launch import tray as tray_main
     return tray_main((["--minimized"] if a.minimized else [])
                      + (["--after-restart"] if a.after_restart else []))
 
@@ -678,12 +711,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("adguard", help="AdGuard for Linux (adguard-cli): status, on/off, pause, "
                        "HTTPS filtering check")
     p.add_argument("action", nargs="?", default="status",
-                   choices=("status", "on", "off", "pause", "resume", "https-check", "exclude"))
+                   choices=("status", "on", "off", "pause", "resume", "https-check", "exclude",
+                            "ads-check", "ads-fix"))
     p.add_argument("arg", nargs="?", help="pause: minutes, or 'forever' (default); "
                    "exclude: the program's executable name (e.g. discord, 'python3*')")
     p.add_argument("--all", action="store_true", help="exclude: don't filter the app at all, "
                    "not only its HTTPS")
     p.set_defaults(fn=cmd_adguard)
+    p = sub.add_parser("diagnostics", help="print diagnostics for a bug report (secrets removed)")
+    p.set_defaults(fn=cmd_diagnostics)
     p = sub.add_parser("tray", help="start the tray app")
     p.add_argument("--minimized", action="store_true", help="start hidden in the tray")
     p.add_argument("--after-restart", action="store_true", help=argparse.SUPPRESS)
