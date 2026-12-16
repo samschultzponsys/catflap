@@ -144,7 +144,7 @@ jobs:
       - name: Build CatFlap.exe and catflap-cli.exe
         shell: pwsh
         run: |
-          python -m pip install -q pyinstaller pillow PySide6-Essentials keyring cryptography
+          python -m pip install -q pyinstaller pillow PySide6-Essentials keyring cryptography segno
           python packaging/windows/make_ico.py packaging/windows/catflap.ico
           pyinstaller --noconfirm packaging/windows/catflap.spec
           dist\CatFlap\catflap-cli.exe version

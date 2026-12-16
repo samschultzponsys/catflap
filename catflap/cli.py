@@ -580,6 +580,27 @@ def cmd_vpn_server(m: Manager, a, out: Out) -> int:
     return EXIT_OK
 
 
+def cmd_device_add(m: Manager, a, out: Out) -> int:
+    from . import qr
+    text, msgs = m.provision_device(a.gateway, a.device, a.network, site=a.site,
+                                    server=a.server, endpoint=a.endpoint,
+                                    all_traffic=a.all_traffic, use_site_dns=not a.no_dns)
+    for msg in msgs:
+        out.say(msg)
+    if a.output:
+        fd = os.open(a.output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        out.say(f"Saved the config to {a.output} (it holds the device's private key).")
+    if not out.json and qr.available() and not a.no_qr:
+        out.say("Scan this with the WireGuard app (＋ → Scan from QR code):")
+        print(qr.terminal(text))
+    elif not a.output:
+        out.say(text)
+    out.put("config", text)
+    return EXIT_OK
+
+
 def cmd_diagnostics(m: Manager, a, out: Out) -> int:
     from . import diagnostics
     text = diagnostics.collect(m)
@@ -617,6 +638,20 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--no-install", action="store_true", help="only store the profile; don't create the OS connection")
         dns_opts(p)
 
+    p = sub.add_parser("device-add", help="create a client for ANOTHER device (phone, tablet) "
+                       "and show its QR code")
+    p.add_argument("gateway")
+    p.add_argument("device", help="the device's name, e.g. \"Sam's phone\"")
+    p.add_argument("--site")
+    p.add_argument("--network", action="append", default=[], help="network to reach (repeat)")
+    p.add_argument("--all-traffic", action="store_true",
+                   help="send all of the device's internet through the site")
+    p.add_argument("--no-dns", action="store_true", help="don't set the site's DNS server")
+    p.add_argument("--server")
+    p.add_argument("--endpoint")
+    p.add_argument("-o", "--output", help="also save the .conf here (0600)")
+    p.add_argument("--no-qr", action="store_true", help="print the config text instead")
+    p.set_defaults(fn=cmd_device_add)
     p = sub.add_parser("vpn-server", help="a VPN service's saved servers: list, ping, add, "
                        "use, remove, fastest")
     p.add_argument("name")

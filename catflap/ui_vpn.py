@@ -197,3 +197,160 @@ class ServersDialog(_Dialog):
         except Exception as e:  # noqa: BLE001
             self._warn(e)
         self.refresh()
+
+
+class AddDeviceDialog(_Dialog):
+    """File → Add a phone or tablet…: a client on the router for another device, shown
+    once as a QR code for the WireGuard app (nothing is kept on this computer)."""
+
+    def __init__(self, parent, manager):
+        from .drivers import get_driver_class
+        super().__init__(parent)
+        self.m = manager
+        self.text = ""
+        self.setWindowTitle("Add a phone or tablet")
+        self.resize(520, 560)
+        lay = QtWidgets.QVBoxLayout(self)
+        self.stack = QtWidgets.QStackedWidget()
+        lay.addWidget(self.stack, 1)
+
+        form = QtWidgets.QWidget()
+        f = QtWidgets.QFormLayout(form)
+        intro = QtWidgets.QLabel(
+            "CatFlap creates a VPN client for the device on your router and shows a QR code. "
+            "On the phone, install the WireGuard app, tap ＋ and scan the code.")
+        intro.setWordWrap(True)
+        f.addRow(intro)
+        self.gateway = QtWidgets.QComboBox()
+        for name, gw in sorted(manager.store.gateways().items()):
+            try:
+                if get_driver_class(gw.get("vendor", "")).capabilities.create_client:
+                    self.gateway.addItem(name, name)
+            except Exception:  # noqa: BLE001 - unknown vendor: not offered
+                continue
+        f.addRow("Router", self.gateway)
+        self.site = QtWidgets.QComboBox()
+        f.addRow("Site", self.site)
+        self.device = QtWidgets.QLineEdit()
+        self.device.setPlaceholderText("e.g. Sam's phone")
+        f.addRow("Device name", self.device)
+        self.networks = QtWidgets.QListWidget()
+        f.addRow("Networks to reach", self.networks)
+        self.all_traffic = QtWidgets.QCheckBox("Send all of the device's internet through this site")
+        self.all_traffic.toggled.connect(lambda v: self.networks.setEnabled(not v))
+        f.addRow(self.all_traffic)
+        self.dns = QtWidgets.QCheckBox("Use the site's DNS server")
+        self.dns.setChecked(True)
+        f.addRow(self.dns)
+        self.note = QtWidgets.QLabel()
+        self.note.setWordWrap(True)
+        f.addRow(self.note)
+        self.stack.addWidget(form)
+
+        done = QtWidgets.QWidget()
+        d = QtWidgets.QVBoxLayout(done)
+        self.qr_label = QtWidgets.QLabel()
+        self.qr_label.setAlignment(Qt.AlignCenter)
+        d.addWidget(self.qr_label, 1)
+        self.done_text = QtWidgets.QLabel()
+        self.done_text.setWordWrap(True)
+        d.addWidget(self.done_text)
+        self.stack.addWidget(done)
+
+        self.bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
+        self.create = self.bb.addButton("Create", QtWidgets.QDialogButtonBox.AcceptRole)
+        self.save_btn = self.bb.addButton("Save .conf file…", QtWidgets.QDialogButtonBox.ActionRole)
+        self.save_btn.hide()
+        self.create.clicked.disconnect()
+        self.create.clicked.connect(self.make)
+        self.save_btn.clicked.connect(self.save)
+        self.bb.rejected.connect(self.reject)
+        lay.addWidget(self.bb)
+        self.gateway.currentIndexChanged.connect(self.load_sites)
+        self.site.currentIndexChanged.connect(self.load_networks)
+        if not self.gateway.count():
+            self.note.setText("<i>Add a UniFi gateway first (File → Add a gateway). Other "
+                              "routers can't create clients through their API: make the "
+                              "phone's client in the router's own app.</i>")
+            self.create.setEnabled(False)
+        else:
+            self.load_sites()
+
+    def _bg(self, text, fn):
+        from .ui_common import run_blocking
+        return run_blocking(self, text, fn)
+
+    def _warn(self, e: Exception) -> None:
+        from .ui_common import friendly_error
+        QtWidgets.QMessageBox.warning(self, "CatFlap", friendly_error(e))
+
+    def load_sites(self) -> None:
+        self.site.blockSignals(True)
+        self.site.clear()
+        gw = self.gateway.currentData()
+        try:
+            for s in self._bg("Asking the router…", lambda: self.m.list_sites(gw)):
+                self.site.addItem(s.name, s.id)
+        except Exception as e:  # noqa: BLE001
+            self._warn(e)
+        self.site.blockSignals(False)
+        self.load_networks()
+
+    def load_networks(self) -> None:
+        self.networks.clear()
+        gw, site = self.gateway.currentData(), self.site.currentData()
+        if not gw:
+            return
+        try:
+            _s, nets = self._bg("Reading networks…", lambda: self.m.list_networks(gw, site))
+        except Exception as e:  # noqa: BLE001
+            self._warn(e)
+            return
+        for n in nets:
+            item = QtWidgets.QListWidgetItem(f"{n.name}  ({n.cidr})")
+            item.setData(Qt.UserRole, n.name)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if n.purpose != "guest" and not self.networks.count()
+                               else Qt.Unchecked)
+            self.networks.addItem(item)
+
+    def chosen(self) -> list[str]:
+        return [self.networks.item(i).data(Qt.UserRole) for i in range(self.networks.count())
+                if self.networks.item(i).checkState() == Qt.Checked]
+
+    def make(self) -> None:
+        from . import qr
+        gw, site = self.gateway.currentData(), self.site.currentData()
+        try:
+            self.text, msgs = self._bg("Creating the device's client…", lambda: self.m.provision_device(
+                gw, self.device.text(), self.chosen(), site=site,
+                all_traffic=self.all_traffic.isChecked(), use_site_dns=self.dns.isChecked()))
+        except Exception as e:  # noqa: BLE001
+            self._warn(e)
+            return
+        if qr.available():
+            from .ui_common import QtGui
+            pix = QtGui.QPixmap()
+            pix.loadFromData(qr.png(self.text, scale=6), "PNG")
+            self.qr_label.setPixmap(pix)
+            how = "Scan this with the WireGuard app on the device (＋ → Scan from QR code)."
+        else:
+            self.qr_label.setText("<i>QR codes need the 'segno' package.</i>")
+            how = "Save the .conf file and open it with the WireGuard app on the device."
+        self.done_text.setText(
+            f"<b>{how}</b><br>The code holds the device's private key and is shown only "
+            "now: don't share a screenshot of it. " + " ".join(m for m in msgs if "Created" in m))
+        self.stack.setCurrentIndex(1)
+        self.create.hide()
+        self.save_btn.show()
+        self.bb.button(QtWidgets.QDialogButtonBox.Cancel).setText("Done")
+
+    def save(self) -> None:
+        import os
+        name = (self.device.text().strip() or "device").replace(" ", "-")
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save config", f"{name}.conf",
+                                                        "WireGuard config (*.conf)")
+        if path:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(self.text)

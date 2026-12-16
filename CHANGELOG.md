@@ -3,6 +3,14 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 3.6
+
+- **Add a phone or tablet with a QR code** (File → *Add a phone or tablet (QR code)…*, UniFi).
+  CatFlap creates the device's client on the router and shows a QR code for the WireGuard
+  app, or saves a .conf. Nothing about the device is kept on this computer. Command line:
+  `catflap device-add`.
+- QR codes use the `segno` package, now bundled in the Flatpak and Windows builds.
+
 ## 3.5
 
 - **Several servers per VPN service.** *Servers…* on the card (or in the Advanced view) keeps

@@ -339,29 +339,11 @@ class Manager:
         existing = self._check_new_name(name, replace)
         d = self.driver(gateway)
         s = d.find_site(site)
-        srv = d.get_wireguard_server(s, server) if server else d.get_wireguard_server(s)
-        if not srv.enabled:
-            raise CatflapError(f"WireGuard server '{srv.name}' is disabled on the gateway; enable it first")
-        if not (srv.created and srv.public_key and srv.port):
-            raise CatflapError(
-                f"WireGuard server '{srv.name}' is not fully created (missing "
-                + ", ".join(k for k, v in (("public key", srv.public_key), ("port", srv.port)) if not v)
-                + "). Click 'Create'/'Apply Changes' for the server in the gateway UI first.")
+        srv, ep, wan, messages = self._server_and_endpoint(d, s, server, endpoint)
         all_nets = d.list_networks(s)
         chosen = self.select_networks(all_nets, networks)
         if not chosen:
             raise CatflapError("choose at least one site network to route (--network)")
-
-        wan = d.get_wan_info(s)
-        messages: list[str] = []
-        ep = endpoint or wan.ddns_hostname or wan.wan_ip
-        if not ep:
-            raise CatflapError("could not determine the site's public address; pass --endpoint <ddns-host>")
-        if not endpoint and wan.ddns_hostname:
-            messages.append(f"Using the gateway's DDNS hostname {wan.ddns_hostname} as endpoint.")
-        if wan.wan_ip and netutil.is_cgnat(wan.wan_ip):
-            messages.append(f"WARNING: gateway WAN IP {wan.wan_ip} is CGNAT; the tunnel will not "
-                            "be reachable from outside (problem #10).")
 
         dev = device or default_device_name()
         client_name = f"catflap-{dev}-{name}"[:64]
@@ -409,6 +391,69 @@ class Manager:
                 pass
             raise
         return Outcome(True, profile=p, messages=messages + res.warnings)
+
+    @staticmethod
+    def _server_and_endpoint(d: Driver, s: Site, server: str | None, endpoint: str | None):
+        """The site's WireGuard server (checked usable) and its public address."""
+        srv = d.get_wireguard_server(s, server) if server else d.get_wireguard_server(s)
+        if not srv.enabled:
+            raise CatflapError(f"WireGuard server '{srv.name}' is disabled on the gateway; enable it first")
+        if not (srv.created and srv.public_key and srv.port):
+            raise CatflapError(
+                f"WireGuard server '{srv.name}' is not fully created (missing "
+                + ", ".join(k for k, v in (("public key", srv.public_key), ("port", srv.port)) if not v)
+                + "). Click 'Create'/'Apply Changes' for the server in the gateway UI first.")
+        wan = d.get_wan_info(s)
+        messages: list[str] = []
+        ep = endpoint or wan.ddns_hostname or wan.wan_ip
+        if not ep:
+            raise CatflapError("could not determine the site's public address; pass --endpoint <ddns-host>")
+        if not endpoint and wan.ddns_hostname:
+            messages.append(f"Using the gateway's DDNS hostname {wan.ddns_hostname} as endpoint.")
+        if wan.wan_ip and netutil.is_cgnat(wan.wan_ip):
+            messages.append(f"WARNING: gateway WAN IP {wan.wan_ip} is CGNAT; the tunnel will not "
+                            "be reachable from outside (problem #10).")
+        return srv, ep, wan, messages
+
+    def provision_device(self, gateway: str, device: str, networks: list[str] | None = None,
+                         site: str | None = None, server: str | None = None,
+                         endpoint: str | None = None, all_traffic: bool = False,
+                         use_site_dns: bool = True) -> tuple[str, list[str]]:
+        """Create a client on the gateway for ANOTHER device (a phone, a tablet) and return
+        its WireGuard config text and messages. Nothing is kept on this computer: the
+        private key exists only in the returned text (shown once as a QR code)."""
+        d = self.driver(gateway)
+        if not d.capabilities.create_client:
+            raise CatflapError(f"{d.display_name} can't create clients through its API; create "
+                               "the phone's client in the router's own app instead")
+        s = d.find_site(site)
+        srv, ep, _wan, messages = self._server_and_endpoint(d, s, server, endpoint)
+        chosen = self.select_networks(d.list_networks(s), networks or [])
+        if not chosen and not all_traffic:
+            raise CatflapError("choose at least one network for the device to reach")
+        device = device.strip()
+        if not device:
+            raise CatflapError("give the device a name, e.g. Sam's phone")
+        client_name = netutil.slug(device, 64) or "device"
+        clients = d.list_clients(s, srv)
+        if any(c.name == client_name for c in clients):
+            raise CatflapError(f"the gateway already has a client named {client_name!r}; pick "
+                               "another name or remove that one in the router's app")
+        priv, pub = keys.generate_keypair()
+        address = d.allocate_address(srv, [c.address for c in clients])
+        rec = d.create_client(s, srv, client_name, pub, address)
+        routes = ["0.0.0.0/0"] if all_traffic else [n.cidr for n in chosen] + (
+            [f"{srv.server_address}/32"] if srv.server_address else [])
+        dns = []
+        if use_site_dns:
+            dns = [srv.server_address] if srv.server_address else (
+                [chosen[0].gateway_ip] if chosen and chosen[0].gateway_ip else [])
+        cfg = PeerConfig(private_key=priv, addresses=[rec.address or address],
+                         peer_public_key=srv.public_key, endpoint_host=ep,
+                         endpoint_port=srv.port, allowed_ips=routes, dns=dns, keepalive=25)
+        messages.append(f"Created client {client_name!r} on {s.name}. To remove it later, delete "
+                        "it in the router's app (or 'catflap gateway clients').")
+        return wgconf.render(cfg), messages
 
     def _apply_dns(self, p: Profile, dns_domain: str | None, dns_servers: list[str] | None) -> None:
         if dns_domain:

@@ -10,7 +10,7 @@ HERE = SPECPATH                                            # packaging/windows
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))     # repository root
 ICON = os.path.join(HERE, "catflap.ico")
 
-hidden = collect_submodules("keyring") + ["win32ctypes.core", "PySide6.QtSvg"]
+hidden = collect_submodules("keyring") + collect_submodules("segno") + ["win32ctypes.core", "PySide6.QtSvg"]
 datas = [(os.path.join(ROOT, "catflap", "resources", "catflap.svg"), "catflap/resources")] + copy_metadata("keyring")
 excludes = ["tkinter", "unittest", "pydoc", "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick",
             "PySide6.QtWebEngineCore", "PySide6.QtMultimedia", "PySide6.QtPdf", "PySide6.Qt3DCore"]

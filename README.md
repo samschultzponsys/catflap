@@ -612,6 +612,26 @@ you the likely cause. Your normal internet is never affected.
 `--force` skips pre-flight errors; `--keep-on-failure` leaves a failing tunnel up
 for debugging.
 
+### Add a phone or tablet (QR code)
+
+With a UniFi gateway added, **File → Add a phone or tablet (QR code)…** creates a VPN client
+for another device on the router and shows a QR code. On the phone, install the WireGuard
+app, tap **＋ → Scan from QR code**, and it's set up. Choose the router and site, name the
+device (*Sam's phone*), tick the networks it should reach (or **Send all of the device's
+internet through this site**), and keep **Use the site's DNS server** on to reach devices
+by name. **Save .conf file…** saves the same config for a device that can't scan.
+
+Nothing about the device is kept on this computer: its private key exists only in the code
+on screen (so don't share a screenshot of it). Remove the device later in the UniFi app
+(Settings → VPN → the WireGuard server's clients), or see it with
+`catflap gateway clients`. Other brands can't create clients through their API; make the
+phone's client in the router's own app. Command line: `catflap device-add GATEWAY "Sam's
+phone" --network LAN` prints the QR code in the terminal (`-o phone.conf` also saves it).
+
+QR codes use the small `segno` package, included in the Flatpak and Windows builds (RPM:
+`sudo dnf install python3-segno` if available; pip: `pip install segno`). Without it the
+dialog offers the .conf file instead.
+
 ### Revoke a device
 
 ```bash
@@ -957,6 +977,7 @@ Exit codes: `0` ok, `1` error, `2` usage, `3` checks failed.
 | `catflap export FILE [--gateways-only] [--plaintext]` | Export everything, encrypted |
 | `catflap import-bundle FILE [--overwrite] [--no-install]` | Import an export |
 | `catflap suggest-subnet N` | Suggest `10.250.N.0/28` and check it's free |
+| `catflap device-add GATEWAY DEVICE [--site S] [--network N]… [--all-traffic] [--no-dns] [-o FILE] [--no-qr]` | Create a client for another device (phone, tablet) and print its QR code |
 | `catflap vpn-server NAME [list \| ping \| add FILE [--label L] \| use ID \| remove ID \| fastest on\|off]` | A VPN service's saved servers (`*` marks the one in use; `ping` measures them) |
 | `catflap diagnostics [-o FILE]` | Print (or save) a report for asking for help; no keys or passwords |
 | `catflap tray [--minimized]` | Start the tray app |

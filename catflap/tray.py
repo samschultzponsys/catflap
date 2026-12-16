@@ -136,6 +136,7 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
         fm.addAction("Add a site…", self.app.add_site)
         fm.addAction("Add a VPN service (Proton VPN, PIA, AirVPN…)…", self.app.add_vpn)
         fm.addAction("Add a gateway…", self.app.add_gateway)
+        fm.addAction("Add a phone or tablet (QR code)…", self.app.add_device)
         fm.addSeparator()
         fm.addAction("Export everything (to move to another computer)…", self.export)
         fm.addAction("Import from another computer…", self.import_bundle)
@@ -639,6 +640,11 @@ class TrayApp(QtCore.QObject if QtCore else object):
         else:
             self.auto_state.left_off = ssid        # don't keep retrying on this network
         self._toggled(name, res, err, True)
+
+    def add_device(self) -> None:
+        from .ui_vpn import AddDeviceDialog
+        self.show_window()
+        self.run_dialog(AddDeviceDialog(self.window, self.m))
 
     def show_servers(self, name: str) -> None:
         from .ui_vpn import ServersDialog

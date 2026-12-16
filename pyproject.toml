@@ -22,7 +22,8 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-tray = ["PySide6-Essentials>=6.5"]
+tray = ["PySide6-Essentials>=6.5", "segno>=1.5"]
+qr = ["segno>=1.5"]
 test = ["pytest>=7"]
 
 [project.scripts]

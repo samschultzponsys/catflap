@@ -1,5 +1,5 @@
 Name:           catflap
-Version:        3.5
+Version:        3.6
 Release:        1%{?dist}
 Summary:        Safe one-click WireGuard remote access to your sites
 License:        Apache-2.0
@@ -22,6 +22,7 @@ Recommends:     wireguard-tools
 # AdGuard HTTPS check: add its certificate to browser profiles
 Recommends:     nss-tools
 Suggests:       NetworkManager-openvpn
+Recommends:     python3-segno
 
 %description
 catflap turns "I want remote access to site X" into a safe split-tunnel
