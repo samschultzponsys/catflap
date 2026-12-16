@@ -14,9 +14,11 @@ Windows uses the notification area.
   a failure.
 * Notifications, start-at-login, update check at start-up and every 6 hours, with install-aware
   update instructions.
-* Linux with AdGuard for Linux (adguard-cli) installed: an AdGuard section in
-  the tray menu (on/off, pause, HTTPS filtering check) and a shield in the
-  icon's top-left corner (green on, amber paused, white off).
+* Linux with AdGuard for Linux (adguard-cli) installed: AdGuard is listed like
+  any connection (a card in the window, a line in the tray menu that turns it
+  on and off), with one AdGuard menu (pause, updates, HTTPS filtering, tools)
+  that's the same everywhere, and a shield in the icon's top-left corner
+  (green on, amber paused, white off).
 
 All real work happens in :class:`catflap.core.Manager` on worker threads.
 """
@@ -28,7 +30,7 @@ import sys
 import time
 from typing import Any
 
-from . import adguard, autostart, checks, health, single, update
+from . import adguard, autostart, autovpn, checks, health, installs, leaks, single, update
 from .core import Manager
 from .drivers import DRIVERS
 from .model import Profile
@@ -65,6 +67,42 @@ class EditSiteDialog(QtWidgets.QDialog if QtWidgets else object):
         f.addRow(bb)
 
 
+class DiagnosticsDialog(QtWidgets.QDialog if QtWidgets else object):
+    """The diagnostics report, with Copy and Save (no keys or passwords in it)."""
+
+    def __init__(self, parent, text: str):
+        super().__init__(parent)
+        self.setWindowTitle("CatFlap diagnostics")
+        self.resize(760, 540)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.addWidget(QtWidgets.QLabel(
+            "Send this to whoever helps you. It has your connections' settings and this "
+            "computer's routes, but no keys or passwords."))
+        self.text = QtWidgets.QPlainTextEdit(text)
+        self.text.setReadOnly(True)
+        self.text.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
+        lay.addWidget(self.text, 1)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        copy = bb.addButton("Copy to clipboard", QtWidgets.QDialogButtonBox.ActionRole)
+        save = bb.addButton("Save…", QtWidgets.QDialogButtonBox.ActionRole)
+        copy.clicked.connect(self.copy)
+        save.clicked.connect(self.save)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.copy()
+
+    def copy(self) -> None:
+        QtWidgets.QApplication.clipboard().setText(self.text.toPlainText())
+
+    def save(self) -> None:
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save diagnostics",
+                                                        "catflap-diagnostics.txt",
+                                                        "Text files (*.txt)")
+        if path:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(self.text.toPlainText())
+
+
 # ============================================================ main window
 class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
     def __init__(self, app: "TrayApp"):
@@ -83,15 +121,22 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
         for v in (self.basic, self.advanced):
             v.toggleRequested.connect(self.app.toggle)
             v.addSiteRequested.connect(self.app.add_site)
+            v.adguardAction.connect(self.app.adguard_action)
+            v.adguardMenu.connect(self.adguard_popup)
         self.basic.switchRequested.connect(lambda: self.set_mode("advanced"))
         self.advanced.switchRequested.connect(lambda: self.set_mode("basic"))
+        self.basic.removeRequested.connect(self.remove_site)
+        self.basic.addVpnRequested.connect(self.app.add_vpn)
+        self.basic.cardLink.connect(self.card_link)
         self.advanced.addGatewayRequested.connect(self.app.add_gateway)
         self.advanced.action.connect(self.on_action)
 
         mb = self.menuBar()
         fm = mb.addMenu("&File")
         fm.addAction("Add a site…", self.app.add_site)
+        fm.addAction("Add a VPN service (Proton VPN, PIA, AirVPN…)…", self.app.add_vpn)
         fm.addAction("Add a gateway…", self.app.add_gateway)
+        fm.addAction("Add a phone or tablet (QR code)…", self.app.add_device)
         fm.addSeparator()
         fm.addAction("Export everything (to move to another computer)…", self.export)
         fm.addAction("Import from another computer…", self.import_bundle)
@@ -115,6 +160,19 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
         self.a_updates.setCheckable(True)
         self.a_updates.setChecked(self.app.settings.get("update_check", True))
         self.a_updates.toggled.connect(lambda v: self.app.set_setting("update_check", v))
+        self.a_auto_install = sm.addAction("Install updates automatically")
+        self.a_auto_install.setCheckable(True)
+        self.a_auto_install.setChecked(self.app.settings.get(update.AUTO_SETTING, True))
+        self.a_auto_install.setToolTip(
+            "Windows, pip, pipx and the Flatpak (once allowed): updates install and CatFlap "
+            "restarts by itself. RPM and .deb need your password, so the update window opens.")
+        self.a_auto_install.toggled.connect(lambda v: self.app.set_setting(update.AUTO_SETTING, v))
+        self.a_cleanup = sm.addAction("Look for old or duplicate CatFlap installs")
+        self.a_cleanup.setCheckable(True)
+        self.a_cleanup.setChecked(self.app.settings.get(installs.SETTING, True))
+        self.a_cleanup.toggled.connect(lambda v: self.app.set_setting(installs.SETTING, v))
+        sm.addAction("Clean up old CatFlap installs now…",
+                     lambda: self.app.check_installs(manual=True))
         try:
             lists_sites = getattr(self.app.m.backend, "os_vpn_list", False)
         except Exception:  # noqa: BLE001 - no backend here: nothing to offer
@@ -127,26 +185,29 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
                 "On: every site is listed in your system's network/VPN menu all the time.\n"
                 "Off: a site is listed there only while it's connected.")
             self.a_keep_entries.toggled.connect(self.app.set_keep_os_entries)
+        self.a_leak = sm.addAction("Run a leak test when a VPN service connects")
+        self.a_leak.setCheckable(True)
+        self.a_leak.setChecked(self.app.settings.get("vpn_leak_test", True))
+        self.a_leak.setToolTip("Checks that websites see the VPN's address (also over IPv6) and "
+                               "that names are looked up through the VPN. Shown on its card.")
+        self.a_leak.toggled.connect(lambda v: self.app.set_setting("vpn_leak_test", v))
+        sm.addAction("Connect a VPN service on Wi-Fi I don't trust…", self.app.auto_vpn_dialog)
+        self.a_kill = sm.addAction("Kill switch: block the internet if a VPN service drops")
+        self.a_kill.setCheckable(True)
+        self.a_kill.setChecked(self.app.settings.get("vpn_kill_switch", False))
+        self.a_kill.setToolTip("When a connected VPN service drops, nothing goes out unprotected "
+                               "until it reconnects (CatFlap retries) or you click Unblock.")
+        self.a_kill.toggled.connect(self.app.set_kill_switch)
         self.a_reconnect = sm.addAction("Reconnect a site that stops answering")
         self.a_reconnect.setCheckable(True)
         self.a_reconnect.setChecked(self.app.settings.get("auto_reconnect", True))
-        self.a_reconnect.setToolTip("When a connected site's router hasn't replied for 3 minutes, "
-                                    "reconnect it (at most every 10 minutes).")
+        self.a_reconnect.setToolTip("When nothing has come back from a connected site or VPN for "
+                                    "3 minutes, reconnect it (at most every 10 minutes).")
         self.a_reconnect.toggled.connect(lambda v: self.app.set_setting("auto_reconnect", v))
         sm.addAction("Ask again what the close button does",
                      lambda: self.app.set_setting("close_behavior", "ask"))
         sm.addAction("Check for other VPN software…",
                      lambda: self.app.check_conflicting_apps(manual=True))
-        if sys.platform != "win32":
-            am = sm.addMenu("AdGuard Ad Blocking")
-            self.a_adguard_show = am.addAction("Show AdGuard's status on the tray icon")
-            self.a_adguard_show.setCheckable(True)
-            self.a_adguard_show.setChecked(self.app.settings.get(adguard.SHOW_KEY, True))
-            self.a_adguard_show.toggled.connect(self.app.set_adguard_show)
-            am.addAction("Check HTTPS filtering…", self.app.adguard_https_check)
-            am.addAction("Exclude an app from HTTPS filtering…", self.app.adguard_exclude)
-            if adguard.in_flatpak():
-                am.addAction("Let CatFlap control AdGuard (Flatpak)…", self.app.adguard_flatpak_help)
         tm = sm.addMenu("Tray icon when connected")
         tgrp = QtGui.QActionGroup(self)
         current = self.app.settings.get("tray_style", "site")
@@ -158,10 +219,15 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
             a.setChecked(style == current)
             tgrp.addAction(a)
             a.triggered.connect(lambda _=False, st=style: self.app.set_tray_style(st))
+        # AdGuard gets its own menu (the same one as everywhere else), shown only when
+        # AdGuard for Linux is installed or waiting for the Flatpak permission.
+        self.ag_menu = mb.addMenu("&AdGuard")
+        self.ag_menu.aboutToShow.connect(lambda: self.app.fill_adguard_menu(self.ag_menu))
+        self.ag_menu.menuAction().setVisible(False)
         hm = mb.addMenu("&Help")
         hm.addAction("Setup guide…", self.app.first_run)
         hm.addAction("Check for updates…", lambda: self.app.check_updates(interactive=True))
-        hm.addAction("Copy diagnostics", self.app.copy_diagnostics)
+        hm.addAction("Copy diagnostics (for asking for help)…", self.app.show_diagnostics)
         hm.addAction("About CatFlap", self.about)
         self.set_mode(self.app.settings.get("ui_mode", "basic"), save=False)
 
@@ -176,8 +242,24 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
 
     def refresh(self) -> None:
         a = self.app
+        ag = a.adguard_view_state()
+        self.ag_menu.menuAction().setVisible(ag is not None)
         self.stack.currentWidget().update_data(a.profiles, a.status, a.errors, a.busy,
-                                               gateways=a.m.store.gateways(), checks=a.checks)
+                                               gateways=a.m.store.gateways(), checks=a.checks,
+                                               adguard=ag)
+
+    def card_link(self, name: str, link: str) -> None:
+        """A link in a card's status line."""
+        if link == "unblock":
+            self.app.unblock()
+        elif link == "servers":
+            self.app.show_servers(name)
+
+    def adguard_popup(self, anchor) -> None:
+        """The AdGuard menu, under a button (Basic card ⋯, Advanced "AdGuard ▾")."""
+        menu = QtWidgets.QMenu(self)
+        self.app.fill_adguard_menu(menu)
+        menu.exec(anchor.mapToGlobal(QtCore.QPoint(0, anchor.height())))
 
     # -- advanced actions
     def on_action(self, act: str, name: str) -> None:
@@ -199,6 +281,8 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
                 QtWidgets.QMessageBox.information(self, "CatFlap", "Settings re-applied.")
             elif act == "remove":
                 self.remove_site(name)
+            elif act == "servers":
+                a.show_servers(name)
             elif act == "gw-key":
                 key, ok = QtWidgets.QInputDialog.getText(self, "Change API key",
                                                          f"New API key for '{name}':",
@@ -218,6 +302,14 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
     def edit_site(self, name: str) -> None:
         m = self.app.m
         p = m.store.profile(name)
+        if p.is_vpn:
+            label, ok = QtWidgets.QInputDialog.getText(
+                self, "Edit VPN service", "Name (a VPN service always carries all internet "
+                "traffic; to change server, use Servers…):", text=p.display)
+            if ok and label.strip():
+                m.update_profile(name, label=label.strip())
+                self.app.poll()
+            return
         dlg = EditSiteDialog(self, p)
         if not self.app.run_dialog(dlg):
             return
@@ -245,15 +337,20 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
         m = self.app.m
         p = m.store.profile(name)
         box = QtWidgets.QMessageBox(self)
-        box.setWindowTitle("Remove site")
+        box.setIcon(QtWidgets.QMessageBox.Warning)
+        box.setWindowTitle(f"Remove {p.display}?")
         box.setText(f"Remove <b>{p.display}</b> from this computer?")
+        info = "It's disconnected first if it's connected. This can't be undone."
         revoke = None
         if p.gateway and p.client_id:
-            box.setInformativeText("You can also delete this computer's access on the router, so "
-                                   "the key on this computer stops working.")
+            info += (" You can also delete this computer's access on the router, so the key on "
+                     "this computer stops working.")
             revoke = box.addButton("Remove and delete on router", QtWidgets.QMessageBox.DestructiveRole)
-        local = box.addButton("Remove from this computer", QtWidgets.QMessageBox.AcceptRole)
-        box.addButton(QtWidgets.QMessageBox.Cancel)
+        box.setInformativeText(info)
+        local = box.addButton("Remove from this computer", QtWidgets.QMessageBox.DestructiveRole)
+        cancel = box.addButton(QtWidgets.QMessageBox.Cancel)
+        box.setDefaultButton(cancel)          # Enter never deletes by accident
+        box.setEscapeButton(cancel)
         box.exec()
         if box.clickedButton() not in (revoke, local):
             return
@@ -451,6 +548,10 @@ class TrayApp(QtCore.QObject if QtCore else object):
         self._cycle.timeout.connect(self._cycle_tick)
         self._render()
         self.poll()
+        self._ks_blocked = None
+        self._ks_next_try = 0.0
+        self.auto_state = autovpn.State()
+        run_bg(self.m.tidy_kill_switch, lambda r, e: None)
         if not self.m.keeps_os_entries():
             # Sites disconnected while CatFlap wasn't running (or from the system's menu).
             run_bg(self.m.tidy_os_entries, lambda r, e: None)
@@ -463,6 +564,7 @@ class TrayApp(QtCore.QObject if QtCore else object):
         # Restart by ourselves when a newer CatFlap gets installed while we run
         # (from the update window, a terminal, Discover or dnf).
         self._restarting = False
+        self._auto_updating = False
         self._install_checking = False
         self._install_timer = QtCore.QTimer(self)
         self._install_timer.timeout.connect(self.check_installed_version)
@@ -513,16 +615,28 @@ class TrayApp(QtCore.QObject if QtCore else object):
                     for p, s in ((profiles[n], st[n]) for n in profiles)):
                 m.tidy_os_entries()          # e.g. disconnected from the system's own menu
                 profiles = m.store.profiles()
-            return profiles, st
+            armed = m.kill_switch_armed()
+            blocked = bool(armed and armed in st and st[armed] is not None
+                           and not st[armed].active and m.backend.kill_switch_on())
+            ssid = None
+            if self.settings.get(autovpn.SETTING):
+                try:
+                    ssid = m.backend.current_wifi()
+                except Exception:  # noqa: BLE001 - unknown counts as not on Wi-Fi
+                    ssid = None
+            return profiles, st, (armed if blocked else None), ssid
         run_bg(work, self._polled)
 
     def _polled(self, res, err) -> None:
         if err or res is None:
             return
-        self.profiles, self.status = res
+        self.profiles, self.status, blocked, ssid = res
+        self._kill_switch_polled(blocked)
+        self._auto_vpn(ssid)
         self._check_health()
         self._render()
 
+    # -- a connected site or VPN whose other end stopped answering (see health.py)
     AUTO_RECONNECT_GAP_S = 600
 
     def _check_health(self) -> None:
@@ -534,16 +648,16 @@ class TrayApp(QtCore.QObject if QtCore else object):
             if self.settings.get("auto_reconnect", True) and time.time() - last > self.AUTO_RECONNECT_GAP_S:
                 self._auto_reconnected[n] = time.time()
                 self.tray.showMessage(f"CatFlap: {label} stopped answering",
-                                      "Its router hasn't replied for 3 minutes. Reconnecting…",
+                                      "Nothing has come back from it for 3 minutes. Reconnecting…",
                                       QtWidgets.QSystemTrayIcon.Warning, 5000)
                 QtCore.QTimer.singleShot(0, lambda n=n: self.reconnect(n))
             else:
                 self._stale_prompt = n
                 self.tray.showMessage(
                     f"CatFlap: {label} stopped answering",
-                    "It's still connected, but its router hasn't replied for 3 minutes (its address "
-                    "may have changed, or the internet is down at one end). Click to reconnect.",
-                    QtWidgets.QSystemTrayIcon.Warning, 10000)
+                    "It's still connected, but nothing has come back from it for 3 minutes (its "
+                    "address may have changed, or the internet is down at one end). Click to "
+                    "reconnect.", QtWidgets.QSystemTrayIcon.Warning, 10000)
         self.stale = stale
 
     def reconnect(self, name: str) -> None:
@@ -563,18 +677,125 @@ class TrayApp(QtCore.QObject if QtCore else object):
             return m.connect(name)
         run_bg(work, lambda r, e: self._toggled(name, r, e, True))
 
-    def copy_diagnostics(self) -> None:
-        from . import diagnostics
-        try:
-            text = run_blocking(self.window, "Collecting diagnostics…", lambda: diagnostics.collect(
-                self.m, self.status, adguard.describe(self.ag_state, self.settings)
-                if sys.platform != "win32" else None, self.errors, self.stale))
-        except Exception as e:  # noqa: BLE001
-            QtWidgets.QMessageBox.warning(self.window, "CatFlap", friendly_error(e))
+    # -- auto-connect on untrusted Wi-Fi (optional, see autovpn.py)
+    def _auto_vpn(self, ssid: str | None) -> None:
+        if not self.settings.get(autovpn.SETTING):
             return
-        QtWidgets.QApplication.clipboard().setText(text)
-        from .ui_adguard import TextDialog
-        self.run_dialog(TextDialog("Diagnostics (copied to the clipboard)", text, self.window))
+        name = self.settings.get(autovpn.PROFILE)
+        p = self.profiles.get(name or "")
+        if p is None or name in self.busy or getattr(self, "_ks_blocked", None):
+            return
+        vpn_on = any(q.is_vpn and (st := self.status.get(n)) is not None and st.active
+                     for n, q in self.profiles.items())
+        action = autovpn.decide(self.settings, ssid, vpn_on, self.auto_state)
+        if action == autovpn.CONNECT:
+            self.busy.add(name)
+            self.tray.showMessage("CatFlap", f"“{ssid}” isn't one of your trusted networks: "
+                                  f"connecting {p.display}.", QtWidgets.QSystemTrayIcon.Information,
+                                  4000)
+            run_bg(lambda: self.m.connect(name), lambda r, e: self._auto_connected(name, ssid, r, e))
+        elif action == autovpn.DISCONNECT:
+            self.busy.add(name)
+            self.auto_state.auto_connected = False
+            run_bg(lambda: self.m.disconnect(name), lambda r, e: self._toggled(name, None, e, False))
+
+    def _auto_connected(self, name: str, ssid: str | None, res, err) -> None:
+        ok = not err and res is not None and res.ok
+        if ok:
+            self.auto_state.auto_connected = True
+        else:
+            self.auto_state.left_off = ssid        # don't keep retrying on this network
+        self._toggled(name, res, err, True)
+
+    def add_device(self) -> None:
+        from .ui_vpn import AddDeviceDialog
+        self.show_window()
+        self.run_dialog(AddDeviceDialog(self.window, self.m))
+
+    def show_servers(self, name: str) -> None:
+        from .ui_vpn import ServersDialog
+        if name not in self.profiles or not self.profiles[name].is_vpn:
+            return
+        self.show_window()
+        self.run_dialog(ServersDialog(self.window, self, name))
+        self.profiles = self.m.store.profiles()
+        self._render()
+
+    def auto_vpn_dialog(self) -> None:
+        from .ui_vpn import AutoVpnDialog
+        try:
+            ssid = run_blocking(self.window, "Looking at your Wi-Fi…", self.m.backend.current_wifi)
+        except Exception:  # noqa: BLE001
+            ssid = None
+        vpns = {n: p.display for n, p in self.profiles.items() if p.is_vpn}
+        dlg = AutoVpnDialog(self.window, self.settings, vpns, ssid)
+        if self.run_dialog(dlg):
+            dlg.save(self.settings)
+            self.auto_state.left_off = None
+            self.m.store.save()
+            self.poll()
+
+    # -- kill switch (optional, see vpn.py)
+    KS_RETRY_S = 20
+
+    def set_kill_switch(self, on: bool) -> None:
+        from . import vpn
+        if on:
+            text = ("When a connected VPN service drops, the internet stays blocked until it "
+                    "reconnects (CatFlap keeps trying) or you click Unblock. Your local network "
+                    "and sites keep working.")
+            if sys.platform == "win32":
+                text = ("When a connected VPN service drops, the internet stays blocked until "
+                        "it reconnects. On Windows this uses WireGuard's own blocking, which "
+                        "also blocks your sites while the VPN service is on.")
+            QtWidgets.QMessageBox.information(self.window, "Kill switch", text + "\n\nIt "
+                                              "takes effect the next time a VPN service "
+                                              "connects.")
+        self.set_setting(vpn.KILL_SWITCH_SETTING, bool(on))
+        if not on and self.m.kill_switch_armed():
+            run_bg(self.m.unblock, lambda r, e: self.poll())
+
+    def unblock(self) -> None:
+        name = self.m.kill_switch_armed()
+        self._ks_blocked = None
+        if name:
+            self.errors.pop(name, None)
+        run_bg(self.m.unblock, lambda r, e: self.poll())
+
+    def _kill_switch_polled(self, blocked: str | None) -> None:
+        from . import vpn
+        was = getattr(self, "_ks_blocked", None)
+        self._ks_blocked = blocked
+        if not blocked:
+            if was and self.errors.get(was, "") == INFO + vpn.KILL_SWITCH_NOTE:
+                self.errors.pop(was, None)
+            return
+        p = self.profiles.get(blocked)
+        label = p.display if p else blocked
+        if was != blocked:
+            self.errors[blocked] = INFO + vpn.KILL_SWITCH_NOTE
+            self.tray.showMessage(f"CatFlap: {label} dropped", "The internet is blocked until it "
+                                  "reconnects (kill switch). CatFlap is reconnecting; Unblock is "
+                                  "in the tray menu.", QtWidgets.QSystemTrayIcon.Warning, 10000)
+        if blocked in self.busy or time.monotonic() < getattr(self, "_ks_next_try", 0):
+            return
+        self._ks_next_try = time.monotonic() + self.KS_RETRY_S
+        self.busy.add(blocked)
+        run_bg(lambda: self.m.connect(blocked), lambda r, e: self._ks_reconnected(blocked, r, e))
+
+    def _ks_reconnected(self, name: str, res, err) -> None:
+        from . import vpn
+        self.busy.discard(name)
+        if not err and res is not None and res.ok:
+            self.errors.pop(name, None)
+            self.checks[name] = res.findings
+            p = self.profiles.get(name)
+            self.tray.showMessage("CatFlap", f"{p.display if p else name} reconnected; the "
+                                  "internet is unblocked.", QtWidgets.QSystemTrayIcon.Information,
+                                  4000)
+        else:
+            self.errors[name] = INFO + vpn.KILL_SWITCH_NOTE
+        self.poll()
 
     def _tray_icon(self) -> "QtGui.QIcon":
         active = [n for n, s in self.status.items() if s and s.active and n in self.profiles]
@@ -630,10 +851,19 @@ class TrayApp(QtCore.QObject if QtCore else object):
         groups: dict[str, list[Profile]] = {}
         for p in self.profiles.values():
             vendor = DRIVERS[p.vendor].display_name if p.vendor in DRIVERS else p.vendor
-            groups.setdefault(f"{p.gateway or 'Imported'} · {vendor}", []).append(p)
+            key = "~VPN services" if p.is_vpn else f"{p.gateway or 'Imported'} · {vendor}"
+            groups.setdefault(key, []).append(p)
+        ag_line = self.adguard_shown or self.adguard_needs_permission
+        if getattr(self, "_ks_blocked", None):
+            bp = self.profiles.get(self._ks_blocked)
+            m.addAction(dot_icon("#DC2626", True), f"Internet blocked: "
+                        f"{bp.display if bp else self._ks_blocked} dropped  (Unblock)",
+                        self.unblock)
+            m.addSeparator()
+        titled = len(groups) + (1 if ag_line else 0) > 1
         for g in sorted(groups):
-            if len(groups) > 1:
-                m.addSection(g)
+            if titled:
+                m.addSection(g.lstrip("~"))
             for p in sorted(groups[g], key=lambda x: x.display.lower()):
                 st = self.status.get(p.name)
                 active = bool(st and st.active)
@@ -646,23 +876,20 @@ class TrayApp(QtCore.QObject if QtCore else object):
                 a.triggered.connect(lambda _=False, n=p.name: self.toggle(n))
                 if p.name in self.stale and p.name not in self.busy:
                     m.addAction(f"    Reconnect {p.display}", lambda n=p.name: self.reconnect(n))
-        if groups:
-            m.addSeparator()
-        if self.adguard_shown:
-            self._build_adguard_menu(m)
-            m.addSeparator()
-        elif self.adguard_needs_permission:
-            m.addAction(shield_icon("attention"), "⚠ Let CatFlap control AdGuard…",
-                        self.adguard_flatpak_help)
+        if ag_line:
+            if titled:
+                m.addSection("Ad blocking")
+            self._build_adguard_tray_lines(m)
+        if groups or ag_line:
             m.addSeparator()
         m.addAction("Add a site…", self.add_site)
+        m.addAction("Add a VPN service…", self.add_vpn)
         m.addAction("Open CatFlap", self.show_window)
         if self.update_status and self.update_status.available:
             m.addAction(f"Update to {self.update_status.latest.version}…",
                         lambda: self.check_updates(interactive=True))
         else:
             m.addAction("Check for updates…", lambda: self.check_updates(interactive=True))
-        m.addAction("Copy diagnostics", self.copy_diagnostics)
         m.addSeparator()
         m.addAction("Quit", self.quit)
 
@@ -708,11 +935,12 @@ class TrayApp(QtCore.QObject if QtCore else object):
             self._detect_in_sandbox()
         if st.update != self.ag_update:
             self.ag_update = st.update
-            self._build_menu()
+            self._render()
         if st.update and self.settings.get("adguard_update_notified") != st.update:
             self.set_setting("adguard_update_notified", st.update)
-            self.tray.showMessage("AdGuard update", f"AdGuard {st.update} is available. Tray menu → "
-                                  f"Update AdGuard to {st.update}…",
+            self.tray.showMessage("AdGuard update", f"AdGuard {st.update} is available. Click "
+                                  f"Update AdGuard to {st.update}… in the tray menu or the "
+                                  "CatFlap window.",
                                   QtWidgets.QSystemTrayIcon.Information, 8000)
         state = adguard.effective_state(st.state, self.settings)
         if state == adguard.PAUSED and adguard.pause_due(self.settings):
@@ -725,52 +953,113 @@ class TrayApp(QtCore.QObject if QtCore else object):
         self.set_setting(adguard.SHOW_KEY, bool(on))
         self._render()
 
-    def _build_adguard_menu(self, m) -> None:
-        st = self.ag_state
-        label = "working…" if self.ag_busy else adguard.describe(st, self.settings)
-        a = m.addAction(shield_icon(st), f"AdGuard Ad Blocking: {label}")
-        a.setCheckable(True)
-        a.setChecked(st == adguard.ON)
-        a.setEnabled(not self.ag_busy)
-        if self.ag_text:
-            a.setToolTip(self.ag_text)
-        a.triggered.connect(lambda on: self.adguard_do("on" if on else "off"))
-        if st == adguard.ON:
-            pm = m.addMenu("Pause AdGuard")
-            pm.setEnabled(not self.ag_busy)
-            for mins, text in ((5, "For 5 minutes"), (30, "For 30 minutes"), (60, "For 1 hour"),
-                               (None, "Until I resume")):
-                pm.addAction(text, lambda mi=mins: self.adguard_do("pause", minutes=mi))
-        elif st == adguard.PAUSED:
-            r = m.addAction("Resume AdGuard now", lambda: self.adguard_do("resume"))
-            r.setEnabled(not self.ag_busy)
-        if self.ag_update:
-            m.addAction(f"Update AdGuard to {self.ag_update}…", self.adguard_update)
-        more = m.addMenu("AdGuard")
-        more.addAction("Why am I still seeing ads?…", self.adguard_ads_check)
-        more.addAction("Check HTTPS filtering…", self.adguard_https_check)
-        more.addAction("Exclude an app from HTTPS filtering…", self.adguard_exclude)
-        more.addSeparator()
-        more.addAction("Show filter lists", lambda: self.adguard_output("Filter lists", self.ag.filters_list))
-        more.addAction("Check for AdGuard and filter updates",
+    # One AdGuard entry, treated like a connection: a line that turns it on and off
+    # (like Connect / Disconnect), and the same full menu everywhere it appears.
+    def adguard_view_state(self) -> dict | None:
+        """What the views show for AdGuard (None: not installed / not reachable)."""
+        if not (self.adguard_shown or self.adguard_needs_permission):
+            return None
+        state = "attention" if not self.adguard_shown else self.ag_state
+        return {"state": state, "busy": self.ag_busy, "update": self.ag_update,
+                "label": ("CatFlap needs permission to control it" if state == "attention"
+                          else adguard.describe(self.ag_state, self.settings)),
+                "text": self.ag_text}
+
+    @staticmethod
+    def adguard_verb(state: str) -> str:
+        return {adguard.ON: "Turn off", adguard.PAUSED: "Resume", "attention": "Allow…"}.get(
+            state, "Turn on")
+
+    def _build_adguard_tray_lines(self, m) -> None:
+        v = self.adguard_view_state()
+        state = v["state"]
+        text = "working…" if v["busy"] else v["label"]
+        a = m.addAction(shield_icon(state), f"AdGuard: {text}  ({self.adguard_verb(state)})")
+        a.setEnabled(not v["busy"])
+        if v["text"]:
+            a.setToolTip(v["text"])
+        a.triggered.connect(lambda: self.adguard_action("toggle"))
+        if state == "attention":
+            return
+        if v["update"]:
+            m.addAction(f"    ⬆ Update AdGuard to {v['update']}…", self.adguard_update)
+        sub = m.addMenu("    AdGuard options")
+        sub.aboutToShow.connect(lambda: self.fill_adguard_menu(sub))
+        self.fill_adguard_menu(sub)
+
+    def fill_adguard_menu(self, menu) -> None:
+        """The full AdGuard menu: tray submenu, Basic card ⋯, Advanced and menu bar."""
+        menu.clear()
+        v = self.adguard_view_state()
+        if v is None:
+            menu.addAction("AdGuard for Linux isn't installed").setEnabled(False)
+            return
+        state, busy = v["state"], v["busy"]
+        if state == "attention":
+            menu.addAction(shield_icon("attention"), "Let CatFlap control AdGuard…",
+                           self.adguard_flatpak_help)
+            return
+        head = menu.addAction(shield_icon(state), f"{self.adguard_verb(state)} AdGuard"
+                              if state != adguard.PAUSED else "Resume AdGuard now")
+        head.setEnabled(not busy)
+        head.triggered.connect(lambda: self.adguard_action("toggle"))
+
+        menu.addSection("Pause")
+        for mins, text in ((5, "Pause for 5 minutes"), (30, "Pause for 30 minutes"),
+                           (60, "Pause for 1 hour"), (None, "Pause until I resume")):
+            a = menu.addAction(text, lambda mi=mins: self.adguard_do("pause", minutes=mi))
+            a.setEnabled(state == adguard.ON and not busy)
+
+        menu.addSection("Updates")
+        if v["update"]:
+            menu.addAction(f"⬆ Update AdGuard to {v['update']}…", self.adguard_update)
+        else:
+            menu.addAction("Update AdGuard…", self.adguard_update)
+        menu.addAction("Check for AdGuard and filter updates",
                        lambda: self.adguard_output("AdGuard updates", self.ag.check_update))
-        more.addAction("Connect the AdGuard browser extension",
-                       lambda: self.adguard_output("Browser extension", self.ag.install_browser_integration))
-        more.addAction("License information",
-                       lambda: self.adguard_output("License", self.ag.license))
-        more.addSeparator()
-        more.addAction("Set up the HTTPS filtering certificate…",
+
+        menu.addSection("HTTPS filtering")
+        menu.addAction("Why am I still seeing ads?…", self.adguard_ads_check)
+        menu.addAction("Check HTTPS filtering…", self.adguard_https_check)
+        menu.addAction("Exclude an app from HTTPS filtering…", self.adguard_exclude)
+        menu.addAction("Set up the HTTPS filtering certificate…",
                        lambda: self._adguard_terminal(self.ag.argv("cert")))
-        more.addAction("Start AdGuard when the computer starts…",
+
+        menu.addSection("More")
+        menu.addAction("Show filter lists",
+                       lambda: self.adguard_output("Filter lists", self.ag.filters_list))
+        menu.addAction("Connect the AdGuard browser extension",
+                       lambda: self.adguard_output("Browser extension", self.ag.install_browser_integration))
+        menu.addAction("License information", lambda: self.adguard_output("License", self.ag.license))
+        menu.addAction("Start AdGuard when the computer starts…",
                        lambda: self._adguard_terminal(self.ag.argv("install-service")))
-        more.addAction("Update AdGuard…", self.adguard_update)
-        more.addAction("Run AdGuard setup in a terminal…",
+        menu.addAction("Run AdGuard setup in a terminal…",
                        lambda: self._adguard_terminal(self.ag.argv("configure")))
-        more.addSeparator()
-        show = more.addAction("Show status on the tray icon")
+        show = menu.addAction("Show AdGuard's shield on the tray icon")
         show.setCheckable(True)
         show.setChecked(self.settings.get(adguard.SHOW_KEY, True))
         show.toggled.connect(self.set_adguard_show)
+
+    def adguard_action(self, act: str) -> None:
+        """Clicks from the views and the tray line: toggle, pause:<min|forever>, update..."""
+        if act == "toggle":
+            if self.adguard_needs_permission and not self.adguard_shown:
+                self.adguard_flatpak_help()
+            elif self.ag_state == adguard.ON:
+                self.adguard_do("off")
+            elif self.ag_state == adguard.PAUSED:
+                self.adguard_do("resume")
+            else:
+                self.adguard_do("on")
+        elif act.startswith("pause:"):
+            arg = act.split(":", 1)[1]
+            self.adguard_do("pause", minutes=None if arg == "forever" else int(arg))
+        elif act == "update":
+            self.adguard_update()
+        elif act == "https-check":
+            self.adguard_https_check()
+        elif act == "permission":
+            self.adguard_flatpak_help()
 
     def adguard_do(self, what: str, minutes: int | None = None, notify: str = "") -> None:
         """Turn AdGuard on/off, pause or resume it, in the background."""
@@ -856,7 +1145,7 @@ class TrayApp(QtCore.QObject if QtCore else object):
                                               + adguard.update_script(self.ag, running))
         self.ag.update_available = None             # re-learned from the next output if still due
         self.ag_update = None
-        self._build_menu()
+        self._render()
 
     def adguard_output(self, title: str, fn) -> None:
         from .ui_adguard import TextDialog
@@ -1038,6 +1327,31 @@ class TrayApp(QtCore.QObject if QtCore else object):
             if wiz.connect_after:
                 self.toggle(name)
 
+    def add_vpn(self) -> None:
+        from .ui_wizards import SiteWizard
+        self.show_window()
+        wiz = SiteWizard(self.m, self.window, start_vpn=True)
+        if self.run_dialog(wiz) and wiz.result is not None:
+            name = wiz.result.profile.name
+            self.profiles = self.m.store.profiles()
+            self._render()
+            if wiz.connect_after:
+                self.toggle(name)
+
+    def show_diagnostics(self) -> None:
+        from . import diagnostics
+        state = {}
+        if self.settings.get("kill_switch_armed"):
+            state["kill switch"] = f"armed for {self.settings.get('kill_switch_armed')}"
+        try:
+            text = run_blocking(self.window, "Collecting diagnostics…",
+                                lambda: diagnostics.collect(self.m, self.errors,
+                                                            self.ag_text or "", state))
+        except Exception as e:  # noqa: BLE001
+            QtWidgets.QMessageBox.warning(self.window, "CatFlap", friendly_error(e))
+            return
+        self.run_dialog(DiagnosticsDialog(self.window, text))
+
     def add_gateway(self) -> None:
         from .ui_wizards import GatewayWizard
         self.show_window()
@@ -1052,6 +1366,9 @@ class TrayApp(QtCore.QObject if QtCore else object):
         st = self.status.get(name)
         self.busy.add(name)
         self._render()
+        p = self.profiles.get(name)
+        if p is not None and p.is_vpn:
+            autovpn.user_toggled(self.auto_state, connected=not (st and st.active))
         if st and st.active:
             run_bg(lambda: self.m.disconnect(name), lambda r, e: self._toggled(name, None, e, False))
         else:
@@ -1092,6 +1409,9 @@ class TrayApp(QtCore.QObject if QtCore else object):
                                      f"{label}; CatFlap is routing around it.")
                 self.tray.showMessage(f"CatFlap: {label} connected", codes["local-overlap"].message,
                                       QtWidgets.QSystemTrayIcon.Information, 8000)
+            elif connecting and (leak := leaks.summary(res.findings if res else [])) and not leak[0]:
+                self.tray.showMessage(f"CatFlap: {label} connected, but…", leak[1],
+                                      QtWidgets.QSystemTrayIcon.Warning, 10000)
             else:
                 self.tray.showMessage("CatFlap", f"{label} {'connected' if connecting else 'disconnected'}",
                                       QtWidgets.QSystemTrayIcon.Information, 3000)
@@ -1105,9 +1425,15 @@ class TrayApp(QtCore.QObject if QtCore else object):
         others = sorted({f.other for f in errors if f.other})
         names = ", ".join(self.profiles[o].display if o in self.profiles else o for o in others)
         box = QtWidgets.QMessageBox(self.window)
-        box.setWindowTitle("Switch sites?")
-        box.setText(f"{label} and {names} use the same addresses, so only one of them can be "
-                    "connected at a time.")
+        me = self.profiles.get(name)
+        if me is not None and me.is_vpn:
+            box.setWindowTitle("Switch VPN service?")
+            box.setText(f"{names} is on. Only one VPN service can carry your internet at a time "
+                        "(your sites keep working with either).")
+        else:
+            box.setWindowTitle("Switch sites?")
+            box.setText(f"{label} and {names} use the same addresses, so only one of them can be "
+                        "connected at a time.")
         box.setInformativeText(f"Disconnect {names} and connect {label}?")
         switch = box.addButton(f"Switch to {label}", QtWidgets.QMessageBox.AcceptRole)
         box.addButton(QtWidgets.QMessageBox.Cancel)
@@ -1131,7 +1457,7 @@ class TrayApp(QtCore.QObject if QtCore else object):
         if self.settings.get("update_check", True) and not self._restarting:
             self.check_updates(interactive=False)
 
-    def _update_checked(self, st, err, interactive: bool) -> None:
+    def _update_checked(self, st, err, interactive: bool, auto_tried: bool = False) -> None:
         self.m.store.save()
         self.update_status = st
         self._build_menu()
@@ -1146,6 +1472,16 @@ class TrayApp(QtCore.QObject if QtCore else object):
             if interactive:
                 QtWidgets.QMessageBox.information(self.window, "CatFlap",
                                                   st.error or f"CatFlap {st.current} is up to date.")
+            return
+        if (not interactive and not auto_tried and self.settings.get(update.AUTO_SETTING, True)
+                and not self._auto_updating):
+            self._auto_updating = True
+            def silent() -> bool:
+                import subprocess
+                allowed = st.install.method == "flatpak" and update.host_commands_allowed(
+                    lambda c: subprocess.call(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+                return update.installs_silently(st.install, allowed)
+            run_bg(silent, lambda ok, e: self._auto_update(st, bool(ok) and not e))
             return
         if not interactive:
             # The first time a version is seen, open the update window so it can't be
@@ -1166,6 +1502,118 @@ class TrayApp(QtCore.QObject if QtCore else object):
             return
         if dlg.restart_requested:
             self.restart_app(st.install)
+
+    # -- automatic updates (setting, on by default)
+    AUTO_UPDATE_WAIT_MS = 60_000
+
+    def _auto_update(self, st, silent: bool) -> None:
+        """Install ``st`` with no click where the platform allows it; otherwise fall back
+        to the update window (RPM, .deb and system Flatpaks ask for a password)."""
+        if not silent:
+            self._auto_updating = False
+            self._update_checked(st, None, interactive=False, auto_tried=True)
+            return
+        if self.paused or self.busy:
+            # A dialog is open or something is connecting: try again in a minute.
+            QtCore.QTimer.singleShot(self.AUTO_UPDATE_WAIT_MS, lambda: self._auto_update(st, True))
+            return
+        self.tray.showMessage("CatFlap", f"Installing CatFlap {st.latest.version}… Connected "
+                              "sites stay connected.", QtWidgets.QSystemTrayIcon.Information, 4000)
+        run_bg(lambda: update.apply_update(st), lambda r, e: self._auto_updated(st, r, e))
+
+    def _auto_updated(self, st, res, err) -> None:
+        self._auto_updating = False
+        if err or res is None or not res.done:
+            # Didn't work by itself: show the window with what's left to do.
+            self._update_checked(st, None, interactive=False, auto_tried=True)
+            return
+        self.settings["pending_update"] = st.latest.version
+        self.m.store.save()
+        if res.quit_app:
+            self.quit()                       # the Windows installer reopens CatFlap
+        elif res.restart:
+            QtCore.QTimer.singleShot(1500, lambda: self.restart_app(st.install))
+
+    # -- old or duplicate installs (setting, on by default)
+    def check_installs(self, manual: bool = False) -> None:
+        if not manual and (not self.settings.get(installs.SETTING, True)
+                           or self.settings.get("installs_scanned_version") == __version__):
+            return
+        self.settings["installs_scanned_version"] = __version__
+        self.m.store.save()
+
+        def work():
+            done = installs.tidy_own_leftovers()
+            host = installs.host_runner()
+            if host is None:
+                return done, None, [], False
+            found = installs.others(installs.find(host), installs.current_kind())
+            has_flatpak = installs.in_flatpak() or installs.tools_present("flatpak")
+            return done, host, found, has_flatpak
+        if manual:
+            try:
+                res = run_blocking(self.window, "Looking for other CatFlap installs…", work)
+            except Exception as e:  # noqa: BLE001
+                QtWidgets.QMessageBox.warning(self.window, "CatFlap", friendly_error(e))
+                return
+            self._installs_found(res, manual)
+        else:
+            run_bg(work, lambda r, e: None if e or r is None else self._installs_found(r, manual))
+
+    def _installs_found(self, res, manual: bool) -> None:
+        from .ui_update import CleanupDialog
+        done, host, found, has_flatpak = res
+        kept = set(self.settings.get("installs_kept") or [])
+        if not manual:
+            found = [i for i in found if f"{i.kind} {i.version}" not in kept]
+        if host is None:
+            if manual:
+                QtWidgets.QMessageBox.information(
+                    self.window, "CatFlap", "The Flatpak sandbox can't look at other installs "
+                    "until it may run commands on your computer. Allow it once with:\n\n"
+                    f"flatpak override --user --talk-name=org.freedesktop.Flatpak "
+                    f"{update.FLATPAK_ID}\n\nthen restart CatFlap."
+                    + ("\n\nDone anyway: " + "; ".join(done) + "." if done else ""))
+            return
+        if not found:
+            if manual:
+                QtWidgets.QMessageBox.information(
+                    self.window, "CatFlap", "No other CatFlap installs found."
+                    + (" Also " + "; ".join(done) + "." if done else ""))
+            return
+        dlg = CleanupDialog(found, has_flatpak, self.settings, self.window)
+        ok = self.run_dialog(dlg)
+        self.settings[installs.SETTING] = dlg.keep_looking.isChecked()
+        self.a_cleanup_sync()
+        if not ok:
+            self.settings["installs_kept"] = sorted(kept | {f"{i.kind} {i.version}" for i in found})
+            self.m.store.save()
+            return
+        self.settings["installs_kept"] = sorted(kept | {f"{i.kind} {i.version}" for i in dlg.unticked()})
+        self.m.store.save()
+        results, errors = [], []
+        for inst in dlg.chosen():
+            ok_, why = run_blocking(self.window, f"Removing {inst.label}…",
+                                    lambda inst=inst: installs.remove(inst, host))
+            (results if ok_ else errors).append(inst.label + ("" if ok_ else f": {why}"))
+        if dlg.runtimes.isVisible() and dlg.runtimes.isChecked():
+            ok_, why = run_blocking(self.window, "Removing unused Flatpak runtimes…",
+                                    lambda: installs.remove_unused_runtimes(host))
+            if ok_:
+                results.append("unused Flatpak runtimes")
+            else:
+                errors.append(f"unused runtimes: {why}")
+        text = ("Removed: " + ", ".join(results) + ".") if results else ""
+        if errors:
+            text += ("\n\n" if text else "") + "Couldn't remove:\n" + "\n".join(errors)
+        QtWidgets.QMessageBox.information(self.window, "CatFlap", text or "Nothing removed.")
+
+    def a_cleanup_sync(self) -> None:
+        a = getattr(self.window, "a_cleanup", None)
+        if a is not None:
+            a.blockSignals(True)
+            a.setChecked(self.settings.get(installs.SETTING, True))
+            a.blockSignals(False)
 
     def check_conflicting_apps(self, manual: bool = False, found=None) -> None:
         """Look for other VPN software and list it with uninstall / don't-warn checkboxes.
@@ -1427,13 +1875,13 @@ def main(argv: list[str] | None = None) -> int:
     app.tray.show()
     QtCore.QTimer.singleShot(500, app.show_after_restart)
     QtCore.QTimer.singleShot(2500, app.check_conflicting_apps)
+    QtCore.QTimer.singleShot(6000, app.check_installs)
     smoke = os.environ.get("CATFLAP_SMOKE_TEST")
     if smoke:
         # Release check: start fully, run for a few seconds, quit. A crash fails the release.
         def done() -> None:
             print(f"catflap: smoke test ok ({__version__})", file=sys.stderr)
             app.quit(force=False)
-            qapp.exit(0)
         QtCore.QTimer.singleShot(int(float(smoke) * 1000), done)
     elif not app.settings.get("first_run_done"):
         QtCore.QTimer.singleShot(0, app.first_run)

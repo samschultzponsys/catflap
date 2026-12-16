@@ -22,7 +22,7 @@ def test_no_qtnetwork_anywhere():
     import pathlib
     import catflap
     for f in pathlib.Path(catflap.__file__).parent.rglob("*.py"):
-        code = "\n".join(line for line in f.read_text().splitlines() if not line.lstrip().startswith("#"))
+        code = "\n".join(line for line in f.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#"))
         assert "import QtNetwork" not in code and "QtNetwork." not in code, f
 
 

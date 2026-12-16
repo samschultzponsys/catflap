@@ -122,7 +122,8 @@ def manager(tmp_path, backend, monkeypatch):
     secrets = SecretStore(backend="file", root=tmp_path)
     m = Manager(store, secrets, backend, driver_factory=lambda gw, sec: FakeDriver(gw, sec))
     m.resolver = lambda host: ["203.0.113.10"]
-    store.settings().update({"public_ip_url": "", "health_wait": 0})
+    store.settings().update({"public_ip_url": "", "health_wait": 0, "vpn_leak_test": False,
+                             "leak_test_delay": 0})
     m.add_gateway("home-gw", "unifi", "https://192.0.2.1", api_key="KEY")
     return m
 

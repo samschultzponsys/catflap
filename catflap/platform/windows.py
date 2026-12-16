@@ -193,7 +193,18 @@ exit 0
 """
 
 
+def parse_netsh_wifi(out: str) -> str | None:
+    """The SSID in ``netsh wlan show interfaces``. netsh lists an SSID only while the
+    interface is connected, and the "SSID" label isn't translated (unlike "State")."""
+    for line in (out or "").splitlines():
+        key, sep, value = line.partition(":")
+        if sep and key.strip().upper() == "SSID" and value.strip():
+            return value.strip()
+    return None
+
+
 class WindowsBackend(Backend):
+    kill_switch = "full"
     name = "wireguard-windows"
 
     @property
@@ -341,6 +352,15 @@ class WindowsBackend(Backend):
 
     def install(self, profile: Profile, cfg: PeerConfig) -> str:
         self._require_wireguard()
+        if profile.is_vpn:
+            # 0.0.0.0/1 + 128.0.0.0/1, not /0: every other tunnel keeps binding to the real
+            # default route, so sites go around the VPN service (see catflap/vpn.py). With
+            # the kill switch: real /0s, which turn on WireGuard's own blocking.
+            from dataclasses import replace
+            from ..vpn import kill_switch_routes, windows_routes
+            routes = (kill_switch_routes(cfg.allowed_ips) if profile.installed_full
+                      else windows_routes(cfg.allowed_ips))
+            cfg = replace(cfg, allowed_ips=routes)
         path = self._write_conf(profile, cfg)
         if self._needs_setup(profile):
             self._setup_service(profile, path)
@@ -391,6 +411,10 @@ class WindowsBackend(Backend):
                 except ValueError:
                     pass
         return st
+
+    def current_wifi(self) -> str | None:
+        r = self.run(["netsh", "wlan", "show", "interfaces"])
+        return parse_netsh_wifi(r.stdout) if r.returncode == 0 else None
 
     def local_network(self) -> LocalNetwork:
         ln = LocalNetwork()

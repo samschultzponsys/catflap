@@ -25,6 +25,7 @@ PINS = {
     "cryptography": "50.0.2",
     "cffi": "2.1.1",
     "pycparser": "3.12",
+    "segno": "1.6.6",
 }
 ARCHES = {"x86_64": "x86_64", "aarch64": "aarch64"}
 

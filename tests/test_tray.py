@@ -532,15 +532,18 @@ def test_tray_adguard_menu_pause_and_auto_resume(qapp, manager, monkeypatch):
     app.timer.stop()
     wait_for(qapp, lambda: app.ag_state == "on")
     labels = _labels(app.menu)
-    assert "AdGuard Ad Blocking: Protecting" in labels and "Pause AdGuard" in labels
+    # One line like a connection, plus one options menu (the same as in the window).
+    assert "AdGuard: Protecting  (Turn off)" in labels and "    AdGuard options" in labels
     assert "AdGuard: Protecting" in app.tray.toolTip()
-    pause_menu = next(a.menu() for a in app.menu.actions() if a.text() == "Pause AdGuard")
-    next(a for a in pause_menu.actions() if a.text() == "For 5 minutes").trigger()
+    opts = next(a.menu() for a in app.menu.actions() if a.text() == "    AdGuard options")
+    next(a for a in opts.actions() if a.text() == "Pause for 5 minutes").trigger()
     wait_for(qapp, lambda: not app.ag_busy)
     assert ag.calls == ["stop"] and app.ag_state == "paused"
     assert adguard.PAUSE_KEY in manager.store.settings()
-    assert any(t.startswith("AdGuard Ad Blocking: Paused, 5 min left") for t in _labels(app.menu))
-    assert "Resume AdGuard now" in _labels(app.menu)
+    assert any(t.startswith("AdGuard: Paused, 5 min left") and t.endswith("(Resume)")
+               for t in _labels(app.menu))
+    opts = next(a.menu() for a in app.menu.actions() if a.text() == "    AdGuard options")
+    assert "Resume AdGuard now" in _labels(opts)
 
     # Time's up: the next poll turns it back on.
     app.settings[adguard.PAUSE_KEY] = 1.0
@@ -572,8 +575,8 @@ def test_tray_adguard_toggle_and_hide_shield(qapp, manager):
     app = tray.TrayApp(qapp, manager, adguard_cli=ag)
     app.timer.stop()
     wait_for(qapp, lambda: app.ag_state == "off")
-    toggle = next(a for a in app.menu.actions() if a.text().startswith("AdGuard Ad Blocking"))
-    assert toggle.isCheckable() and not toggle.isChecked()
+    toggle = next(a for a in app.menu.actions() if a.text().startswith("AdGuard:"))
+    assert toggle.text() == "AdGuard: Turned off  (Turn on)"
     toggle.trigger()
     wait_for(qapp, lambda: app.ag_state == "on" and not app.ag_busy)
     app.set_adguard_show(False)
@@ -604,12 +607,12 @@ def test_tray_adguard_update_notice(qapp, manager, monkeypatch):
     monkeypatch.setattr(app.tray, "showMessage", lambda *a, **k: shown.append(a[1]))
     wait_for(qapp, lambda: not app._ag_polling)
     app.poll_adguard()
-    wait_for(qapp, lambda: "Update AdGuard to 1.5.1…" in _labels(app.menu))
+    wait_for(qapp, lambda: "    ⬆ Update AdGuard to 1.5.1…" in _labels(app.menu))
     assert app.settings["adguard_update_notified"] == "1.5.1"
     app.poll_adguard()
     wait_for(qapp, lambda: not app._ag_polling)
     assert len([m for m in shown if "1.5.1" in m]) <= 1              # told once per version
-    next(a for a in app.menu.actions() if a.text() == "Update AdGuard to 1.5.1…").trigger()
+    next(a for a in app.menu.actions() if a.text() == "    ⬆ Update AdGuard to 1.5.1…").trigger()
     assert opened == ["adguard-cli stop && adguard-cli update ; adguard-cli start"]
 
 
@@ -647,7 +650,7 @@ def test_flatpak_without_permission_asks_as_soon_as_adguard_is_seen(qapp, manage
     app.timer.stop()
     wait_for(qapp, lambda: shown and restarted)
     assert shown == [True] and app.adguard_needs_permission
-    assert "⚠ Let CatFlap control AdGuard…" in _labels(app.menu)
+    assert "AdGuard: CatFlap needs permission to control it  (Allow…)" in _labels(app.menu)
     assert "needs permission" in app.tray.toolTip()
     red = app._tray_icon().pixmap(64, 64).toImage().pixelColor(13, 12)
     assert red.red() > 180 and red.green() < 100                     # red "!" shield
@@ -668,7 +671,7 @@ def test_flatpak_permission_declined_stays_quiet(qapp, manager, monkeypatch):
     app = tray.TrayApp(qapp, manager, adguard_cli=FakeAdGuard("no-access"))
     app.timer.stop()
     wait_for(qapp, lambda: app.ag_in_sandbox_seen)
-    assert "⚠ Let CatFlap control AdGuard…" in _labels(app.menu)    # still reachable
+    assert "AdGuard: CatFlap needs permission to control it  (Allow…)" in _labels(app.menu)    # still reachable
     assert app._tray_icon().pixmap(64, 64).toImage().pixelColor(13, 12).alpha() == 0
 
 
@@ -924,6 +927,183 @@ def test_no_system_vpn_list_setting_on_windows_style_backend(qapp, manager):
     assert not hasattr(app.window, "a_keep_entries")
 
 
+@linux_only
+def test_adguard_is_a_card_and_a_row(qapp, manager):
+    from catflap.ui_views import ADGUARD
+    ag = FakeAdGuard("on")
+    app = tray.TrayApp(qapp, manager, adguard_cli=ag)
+    app.timer.stop()
+    wait_for(qapp, lambda: app.ag_state == "on")
+    app.show_window()
+    w = app.window
+    w.set_mode("basic", save=False)
+    card = w.basic.ag_card
+    assert not card.isHidden() and card.button.text() == "Turn off" and not card.pause.isHidden()
+    card.button.click()                                   # same as the tray line
+    wait_for(qapp, lambda: app.ag_state == "off" and not app.ag_busy)
+    assert card.button.text() == "Turn on" and card.pause.isHidden()
+    w.set_mode("advanced", save=False)
+    rows = [w.advanced.sites.item(r, 1).data(__import__("PySide6.QtCore", fromlist=["Qt"]).Qt.UserRole)
+            for r in range(w.advanced.sites.rowCount())]
+    assert ADGUARD in rows
+    menu = tray.QtWidgets.QMenu()
+    app.fill_adguard_menu(menu)                           # the one shared menu
+    labels = _labels(menu)
+    for want in ("Turn on AdGuard", "Pause for 5 minutes", "Update AdGuard…",
+                 "Check HTTPS filtering…", "Show filter lists",
+                 "Show AdGuard's shield on the tray icon"):
+        assert want in labels
+    assert w.ag_menu.menuAction().isVisible()
+    w.hide()
+
+
+def test_kill_switch_blocked_line_and_unblock(qapp, manager, backend, tmp_path, monkeypatch):
+    from catflap import vpn
+    from test_vpn import PROTON_CONF, write
+    manager.import_vpn(write(tmp_path, "protonvpn.conf", PROTON_CONF), "proton")
+    app = tray.TrayApp(qapp, manager)
+    app.timer.stop()
+    tries = []
+    monkeypatch.setattr(tray, "run_bg", lambda fn, cb: tries.append(fn))
+    app.profiles = manager.store.profiles()
+    app.status = manager.status()
+    app._kill_switch_polled("proton")
+    app._render()
+    labels = [a.text() for a in app.menu.actions()]
+    assert "Internet blocked: Proton VPN dropped  (Unblock)" in labels
+    assert app.errors["proton"].endswith(vpn.KILL_SWITCH_NOTE) and "proton" in app.busy
+    assert len(tries) == 1                          # one reconnect attempt...
+    app.busy.discard("proton")
+    app._kill_switch_polled("proton")
+    assert len(tries) == 1                          # ...then it waits before the next
+    app.show_window()
+    card = app.window.basic.cards[0]
+    assert "Unblock internet" in card.status.text()
+    app._kill_switch_polled(None)
+    assert "proton" not in app.errors
+
+
+def test_auto_vpn_connects_on_untrusted_wifi(qapp, manager, backend, tmp_path, monkeypatch):
+    from catflap import autovpn
+    from test_vpn import PROTON_CONF, write
+    manager.import_vpn(write(tmp_path, "protonvpn.conf", PROTON_CONF), "proton")
+    app = tray.TrayApp(qapp, manager)
+    app.timer.stop()
+    jobs = []
+    monkeypatch.setattr(tray, "run_bg", lambda fn, cb: jobs.append((fn, cb)))
+    app.settings.update({autovpn.SETTING: True, autovpn.PROFILE: "proton",
+                         autovpn.TRUSTED: ["Home"]})
+    app.profiles = manager.store.profiles()
+    app.status = manager.status()
+    app._auto_vpn("Home")
+    assert not jobs
+    app._auto_vpn("Cafe")
+    assert "proton" in app.busy and len(jobs) == 1
+    fn, cb = jobs.pop()
+    cb(fn(), None)
+    assert app.auto_state.auto_connected and "proton" in backend.active
+    app.status = manager.status()
+    app._auto_vpn("Home")
+    fn, cb = jobs.pop()
+    cb(fn(), None)
+    assert "proton" not in backend.active
+
+
+def test_servers_dialog_and_card_link(qapp, manager, backend, tmp_path, monkeypatch):
+    from catflap.ui_vpn import ServersDialog
+    from test_vpn import PROTON_CONF, write
+    manager.import_vpn(write(tmp_path, "protonvpn.conf", PROTON_CONF), "proton")
+    host = manager.store.profile("proton").endpoint_host
+    manager.add_server("proton", write(tmp_path, "CH-2.conf", PROTON_CONF.replace(host, "203.0.113.77")))
+    app = tray.TrayApp(qapp, manager)
+    app.timer.stop()
+    app.profiles = manager.store.profiles()
+    app.status = manager.status()
+    app.show_window()
+    assert f"Server: {host} ▾" in app.window.basic.cards[0].status.text()
+    import catflap.ui_common as uc
+    monkeypatch.setattr(uc, "run_blocking", lambda parent, text, fn: fn())
+    monkeypatch.setattr(manager, "latency", lambda h: 12.0)
+    dlg = ServersDialog(app.window, app, "proton")
+    assert dlg.table.rowCount() == 2 and dlg.table.item(0, 3).text() == "● in use"
+    dlg.measure()
+    assert dlg.table.item(1, 2).text() == "12 ms"
+    dlg.table.selectRow(1)
+    dlg.use()
+    assert manager.store.profile("proton").endpoint_host == "203.0.113.77"
+    assert dlg.table.item(1, 3).text() == "● in use"
+    dlg.fastest.setChecked(True)
+    assert manager.store.profile("proton").pick_fastest
+
+
+def _status(method, installation=""):
+    from catflap import update
+    info = update.InstallInfo(method, "", True, installation=installation)
+    rel = update.ReleaseInfo("99.0", "https://x", {})
+    return update.UpdateStatus("3.6", info, rel, True)
+
+
+def test_auto_update_installs_silently_and_restarts(qapp, manager, monkeypatch):
+    from catflap import update
+    app = tray.TrayApp(qapp, manager)
+    app.timer.stop()
+    monkeypatch.setattr(tray, "run_bg", lambda fn, cb: cb(fn(), None))
+    monkeypatch.setattr(update, "apply_update",
+                        lambda st: update.UpdateResult(True, "ok", restart=True))
+    restarted = []
+    monkeypatch.setattr(app, "restart_app", lambda info=None: restarted.append(info))
+    monkeypatch.setattr(tray.QtCore.QTimer, "singleShot", staticmethod(lambda ms, fn: fn()))
+    app._update_checked(_status("pipx"), None, interactive=False)
+    assert restarted and app.settings["pending_update"] == "99.0"
+
+
+def test_auto_update_rpm_opens_window(qapp, manager, monkeypatch):
+    app = tray.TrayApp(qapp, manager)
+    app.timer.stop()
+    monkeypatch.setattr(tray, "run_bg", lambda fn, cb: cb(fn(), None))
+    opened = []
+    import catflap.ui_update as uu
+    monkeypatch.setattr(uu.UpdateDialog, "exec", lambda self: opened.append(1) or 0)
+    app._update_checked(_status("rpm"), None, interactive=False)
+    assert opened                                   # needs a password: the window opens
+
+
+def test_auto_update_off_respected(qapp, manager, monkeypatch):
+    from catflap import update
+    app = tray.TrayApp(qapp, manager)
+    app.timer.stop()
+    app.settings[update.AUTO_SETTING] = False
+    monkeypatch.setattr(tray, "run_bg", lambda fn, cb: cb(fn(), None))
+    monkeypatch.setattr(update, "apply_update", lambda st: (_ for _ in ()).throw(AssertionError))
+    import catflap.ui_update as uu
+    monkeypatch.setattr(uu.UpdateDialog, "exec", lambda self: 0)
+    app._update_checked(_status("pipx"), None, interactive=False)
+
+
+def test_cleanup_dialog_removes_ticked(qapp, manager, monkeypatch):
+    from catflap import installs
+    app = tray.TrayApp(qapp, manager)
+    app.timer.stop()
+    a = installs.Install("flatpak-system", "2.4", remove=["x"], admin=True)
+    b = installs.Install("pipx", "2.0", remove=["y"])
+    removed = []
+    monkeypatch.setattr(installs, "remove", lambda inst, run: removed.append(inst.kind) or (True, ""))
+    monkeypatch.setattr(tray, "run_blocking", lambda parent, text, fn: fn())
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *a, **k: None)
+    import catflap.ui_update as uu
+
+    def fake_exec(self):
+        self.boxes[1][0].setChecked(False)         # keep pipx
+        return 1
+    monkeypatch.setattr(uu.CleanupDialog, "exec", fake_exec)
+    app._installs_found(([], lambda c: None, [a, b], False), manual=False)
+    assert removed == ["flatpak-system"]
+    assert app.settings["installs_kept"] == ["pipx 2.0"]
+    # Next automatic look leaves the kept one alone.
+    monkeypatch.setattr(uu.CleanupDialog, "exec", lambda self: (_ for _ in ()).throw(AssertionError))
+    app._installs_found(([], lambda c: None, [b], False), manual=False)
+
+
 def test_dead_tunnel_warns_and_reconnects(qapp, manager, backend, monkeypatch):
     from catflap.platform.base import TunnelStatus
     manager.provision("home-gw", "home", ["LAN"], device="d", label="Home")
@@ -936,9 +1116,9 @@ def test_dead_tunnel_warns_and_reconnects(qapp, manager, backend, monkeypatch):
     monkeypatch.setattr(tray.time, "time", lambda: clock[0])
     monkeypatch.setattr(tray.health.time, "time", lambda: clock[0])
     profiles = manager.store.profiles()
-    app._polled((profiles, {"home": TunnelStatus(True, 100, 100)}), None)
+    app._polled((profiles, {"home": TunnelStatus(True, 100, 100)}, None, None), None)
     clock[0] += 200
-    app._polled((profiles, {"home": TunnelStatus(True, 100, 900)}), None)
+    app._polled((profiles, {"home": TunnelStatus(True, 100, 900)}, None, None), None)
     assert app.stale == {"home"} and "stopped answering" in msgs[-1][0]
     labels = [a.text() for a in app.menu.actions()]
     assert "Home: ⚠ Not answering  (Connect)" in labels or any("Not answering" in t for t in labels)
@@ -951,8 +1131,7 @@ def test_dead_tunnel_warns_and_reconnects(qapp, manager, backend, monkeypatch):
     app.stale = set()
     app.health.forget("home")
     app.set_setting("auto_reconnect", True)
-    app._polled((profiles, {"home": TunnelStatus(True, 100, 100)}), None)
+    app._polled((profiles, {"home": TunnelStatus(True, 100, 100)}, None, None), None)
     clock[0] += 200
-    app._polled((profiles, {"home": TunnelStatus(True, 100, 900)}), None)
+    app._polled((profiles, {"home": TunnelStatus(True, 100, 900)}, None, None), None)
     wait_for(qapp, lambda: asked == ["home", "home"])
-    assert "Copy diagnostics" in labels

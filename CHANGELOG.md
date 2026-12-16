@@ -3,30 +3,143 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
-## 2.8
+## 3.9
 
-- **"Why am I still seeing ads?"** (tray → AdGuard). AdGuard for Linux comes with far less
-  switched on than AdGuard for Windows. This new check compares the two and fixes each
-  difference with one click (or *Fix all*; `catflap adguard ads-check` / `ads-fix` from a
-  terminal): manual proxy mode (AdGuard's Linux default, which leaves browsers unfiltered),
-  ad blocking or HTTPS filtering off, missing filter lists (Base, Tracking Protection, URL
-  Tracking, Quick Fixes), AdGuard Extra off, HTTP/3 that Chrome-family browsers won't let
-  AdGuard filter, DNS filtering and Encrypted Client Hello blocking off, Firefox's and
-  Chrome's own encrypted DNS, and browsers missing from AdGuard's browser list.
-- **A site that stops answering gets reconnected.** WireGuard stays "connected" even when
-  the router no longer replies (its address changed, or the internet dropped at one end).
-  CatFlap now notices when nothing has come back for 3 minutes, says so on the tray menu
-  and reconnects it (Settings → *Reconnect a site that stops answering*, on by default).
-- **Copy diagnostics** (tray menu and Help menu, or `catflap diagnostics`): versions, how
-  CatFlap was installed, each site's state and the end of the log, with keys, passwords,
-  tokens and router addresses removed. Paste it into a bug report.
+- **"Why am I still seeing ads?"** (tray → AdGuard ▸ HTTPS filtering). AdGuard for Linux
+  comes with far less switched on than AdGuard for Windows. This check compares the two and
+  fixes each difference with one click (or *Fix all*; `catflap adguard ads-check` /
+  `ads-fix` from a terminal): manual proxy mode (AdGuard's Linux default, which leaves
+  browsers unfiltered), ad blocking or HTTPS filtering off, missing filter lists (Base,
+  Tracking Protection, URL Tracking, Quick Fixes), AdGuard Extra off, HTTP/3 that
+  Chrome-family browsers won't let AdGuard filter, DNS filtering and Encrypted Client Hello
+  blocking off, Firefox's and Chrome's own encrypted DNS, and browsers missing from
+  AdGuard's browser list.
+- **A connection that stops answering gets reconnected.** WireGuard stays "connected" even
+  when the other end no longer replies (the router's address changed, or the internet
+  dropped at one end). CatFlap now notices when nothing has come back for 3 minutes, shows
+  *⚠ Not answering* and reconnects it (Settings → *Reconnect a site that stops answering*,
+  on by default; off, you get a notification and a *Reconnect* item instead).
 - **A log file, and a message when CatFlap can't start.** CatFlap keeps a log
-  (`~/.local/state/catflap/catflap.log`, or `~/.var/app/io.github.samschultzponsys.CatFlap/.local/state/catflap/`
-  in the Flatpak, `%LOCALAPPDATA%\CatFlap\logs` on Windows). If it fails to start, a
-  notification says why and where the log is, instead of nothing happening.
+  (`~/.local/state/catflap/catflap.log`; in the Flatpak under
+  `~/.var/app/io.github.samschultzponsys.CatFlap/.local/state/catflap/`; on Windows
+  `%LOCALAPPDATA%\CatFlap\logs`). Its last lines are included in *Copy diagnostics*. If
+  CatFlap fails to start, a notification says why and where the log is, instead of nothing
+  happening.
 - **Releases are started before they're published.** The release pipeline now installs the
   Flatpak, the RPM and the Windows app and starts each one; a crash stops the release.
-  2.2–2.6 would have been caught this way.
+
+## 3.8
+
+- First release with everything from 3.2 to 3.7: those versions' builds stopped at test
+  failures on the build machines (a diagnostics crash when a command printed nothing, and
+  two Windows-only test problems), so they were never published.
+- Fixed: *Copy diagnostics* could fail when a system command gave no output.
+
+## 3.7
+
+- **Updates install by themselves** (Settings → *Install updates automatically*, on by
+  default): on Windows, with pip/pipx, and with the Flatpak once it's allowed to run host
+  commands, CatFlap installs the new version and restarts into it. RPM, .deb and system-wide
+  Flatpaks need your password, so the update window opens with one button.
+- **Fixed: Flatpak updates could leave two CatFlaps.** The updater always installed into the
+  user installation, even when CatFlap was installed system-wide. It now updates the
+  installation it runs from.
+- **Old or duplicate installs are cleaned up** (Settings → *Look for old or duplicate
+  CatFlap installs*, on by default; *Clean up old CatFlap installs now…* any time;
+  `catflap cleanup`). CatFlap lists other copies (a second Flatpak, RPM, .deb, pip, pipx)
+  with checkboxes, offers to remove unused Flatpak runtimes, deletes its old update
+  downloads, and fixes a start-at-login entry that starts the wrong copy.
+
+## 3.6
+
+- **Add a phone or tablet with a QR code** (File → *Add a phone or tablet (QR code)…*, UniFi).
+  CatFlap creates the device's client on the router and shows a QR code for the WireGuard
+  app, or saves a .conf. Nothing about the device is kept on this computer. Command line:
+  `catflap device-add`.
+- QR codes use the `segno` package, now bundled in the Flatpak and Windows builds.
+
+## 3.5
+
+- **Several servers per VPN service.** *Servers…* on the card (or in the Advanced view) keeps
+  more server files from the same provider, measures their ping and switches between them,
+  reconnecting if it was on. Optional per service: *Pick the fastest server each time I
+  connect* (off by default). Command line: `catflap vpn-server`.
+
+## 3.4
+
+- **Optional: connect a VPN service by itself on Wi-Fi you don't trust** (Settings →
+  *Connect a VPN service on Wi-Fi I don't trust…*, off by default). Choose the VPN service
+  and your trusted networks; on any other Wi-Fi it connects, and back home it disconnects
+  again if CatFlap turned it on. Turning it off yourself is respected until you change
+  network.
+
+## 3.3
+
+- **Optional kill switch for VPN services** (Settings → *Kill switch: block the internet if a
+  VPN service drops*, off by default). When the VPN drops, nothing goes out unprotected until
+  it's back: CatFlap notices, tells you, reconnects every 20 seconds, and offers **Unblock
+  internet** on the card and in the tray menu. Linux: your local network and sites keep
+  working. Windows: uses WireGuard's own blocking, which also blocks sites while it's on.
+
+## 3.2
+
+- **Leak test for VPN services** (Settings → *Run a leak test when a VPN service connects*,
+  on by default). After connecting, CatFlap checks that websites see a new address, that
+  IPv6 doesn't go around the VPN, and (Linux) that names are looked up through the VPN.
+  The result is on the card, and a notification says what's wrong if something is.
+- **Help → Copy diagnostics…** and `catflap diagnostics`: one report with versions,
+  connections, settings, routes and DNS for asking for help, with keys and passwords left
+  out.
+- **Fixed (Flatpak): sites made before 2.9 could send their traffic through a VPN service.**
+  The Flatpak's NetworkManager connection code didn't report that it marks CatFlap's tunnels,
+  so older sites were never re-created with the mark. They now are, once, at their next
+  connect.
+
+## 3.1
+
+- **Fixed: the update check looked in the wrong place.** It asked GitHub about the
+  repository's old name (`vpn-catflap`), so it only found new versions if GitHub forwarded the
+  old name. It now asks `samschultzponsys/catflap` directly. Links in the app, README and
+  packages point there too.
+
+## 3.0
+
+- **AdGuard is now listed like any other connection.** Basic view: an *AdGuard Ad Blocking*
+  card with **Turn off / Turn on / Resume** (like Connect / Disconnect), a **Pause ▾** button,
+  **Update to X** right in the card when an update is out, and **⋯** for everything else.
+  Advanced view: an AdGuard row in the Sites table with **AdGuard ▾**. Tray menu: one line
+  under *Ad blocking* that turns it on and off like a site, **⬆ Update AdGuard to X…** when
+  there's an update, and **AdGuard options ▸**. The window's menu bar has an **AdGuard** menu.
+- **One AdGuard menu, the same everywhere** (tray, card, Advanced view, menu bar), grouped
+  into *Pause*, *Updates*, *HTTPS filtering* and *More*. Every option from before is still
+  there; the separate *Settings → AdGuard Ad Blocking* menu, the checkbox toggle and the
+  nested *Pause AdGuard* / *AdGuard* tray submenus are gone.
+- Tray menu: sites, VPN services and AdGuard each have their own heading, and there's an
+  **Add a VPN service…** item.
+
+## 2.9
+
+- **VPN services: Proton VPN, Private Internet Access, AirVPN, Mullvad and others.** *Add a
+  VPN service* (Basic view, File menu, or the site guide) takes the provider's WireGuard
+  `.conf` (Linux and Windows) or OpenVPN `.ovpn` (Linux, through NetworkManager's OpenVPN
+  plugin) and shows every setting in the file before anything is created, with username and
+  password boxes when the OpenVPN file needs a login. It carries all internet traffic, uses
+  the provider's DNS (or, if you untick it, your own, e.g. AdGuard Home or Pi-hole), and
+  never connects by itself. Command line: `catflap vpn-add FILE`.
+- **Sites keep working while a VPN service is on.** On Linux the VPN's default route goes
+  into its own routing table with policy rules, and CatFlap's tunnels mark their own packets
+  so they skip it: a site's tunnel goes straight to the site's router, and the local network
+  and sites' routes still win. On Windows the VPN uses two half routes, so WireGuard keeps
+  binding each site's tunnel to the real internet connection. Site split DNS and AdGuard
+  keep working. Existing sites are re-created once (no prompts on Linux) the next time they
+  connect, to add the packet mark.
+- Only one VPN service at a time: connecting a second offers to switch.
+
+## 2.8
+
+- **Remove a site from the Basic view.** Each card has a red **✕**. It asks before removing
+  anything (*Cancel* is the default button), offers to delete this computer's access on the
+  router too when CatFlap set it up there, and disconnects the site first.
 
 ## 2.7
 

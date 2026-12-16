@@ -75,12 +75,47 @@ class Backend(abc.ABC):
     # can be removed and re-created cheaply (no permission prompt each time).
     os_vpn_list: bool = False
 
+    # Mark on CatFlap's own WireGuard packets, so they bypass a VPN service's routing
+    # table (Linux). 0: the platform routes around a VPN service another way.
+    fwmark: int = 0
+
     def __init__(self, runner: Runner = run):
         self.run = runner
 
     @abc.abstractmethod
     def install(self, profile: Profile, cfg: PeerConfig) -> str:
         """Create or replace the OS connection. Returns its backend id."""
+
+    def install_openvpn(self, profile: Profile, ovpn_text: str, password: str | None) -> str:
+        """Create or replace an OpenVPN connection (VPN services). Returns its backend id."""
+        raise BackendError("OpenVPN files aren't supported on this computer yet. Download the "
+                           "WireGuard version of the file from your VPN provider instead "
+                           "(Proton VPN, AirVPN, Mullvad and most others offer one).")
+
+    # How this platform does the VPN kill switch: "" (not at all), "rules" (a separate
+    # blocking connection, see vpn.py) or "full" (the VPN is installed as 0.0.0.0/0).
+    kill_switch: str = ""
+
+    def arm_kill_switch(self, allow: list[str]) -> None:
+        """Block the internet whenever no VPN service carries it (``allow``: addresses
+        that stay reachable, the VPN servers)."""
+        raise BackendError("the kill switch isn't available on this computer")
+
+    def disarm_kill_switch(self) -> None:
+        """Remove the block (fine to call when it isn't there)."""
+
+    def kill_switch_on(self) -> bool:
+        return False
+
+    def current_wifi(self) -> str | None:
+        """The name (SSID) of the Wi-Fi network this computer is on, or None (not on Wi-Fi,
+        or this platform can't tell)."""
+        return None
+
+    def dns_config(self) -> list[dict] | None:
+        """The system's DNS servers per interface ({interface, nameservers, priority}),
+        or None when this platform can't tell (the leak test then skips DNS)."""
+        return None
 
     @abc.abstractmethod
     def remove(self, profile: Profile) -> None: ...

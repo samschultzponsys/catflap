@@ -24,6 +24,12 @@ connection with safe defaults. It works with **UniFi**, **TP-Link Omada**,
   site" before connecting.
 - After connecting, it checks that the tunnel really carries traffic.
 
+It can also run a **VPN service** (Proton VPN, Private Internet Access, AirVPN,
+Mullvad…) from the provider's WireGuard or OpenVPN file. That one carries all your
+internet traffic, on purpose, and your sites keep working alongside it: their
+traffic goes straight to their routers, around the VPN. See
+[VPN services](#vpn-services-proton-vpn-pia-airvpn-mullvad).
+
 > **This README is kept up to date with every change.** It documents every
 > command and setting. If something here doesn't match the app, that's a bug.
 
@@ -57,6 +63,7 @@ connection with safe defaults. It works with **UniFi**, **TP-Link Omada**,
 | **TP-Link Omada** | planned | planned | planned | ✅ |
 | **Alta Labs** | planned | planned | planned | ✅ |
 | **Generic WireGuard** | – | – | – | ✅ |
+| **VPN services** (Proton VPN, PIA, AirVPN, Mullvad…) | – | – | – | ✅ WireGuard `.conf` (Linux, Windows); OpenVPN `.ovpn` (Linux) |
 
 \* UniFi's peer endpoints are undocumented and may change between Network
 versions. If they fail, CatFlap tells you so, and you can download the `.conf`
@@ -71,7 +78,7 @@ from the UniFi UI and use `catflap import` instead. Every safety rule still appl
 
 ## Install
 
-Every version is published on the [releases page](https://github.com/samschultzponsys/vpn-catflap/releases)
+Every version is published on the [releases page](https://github.com/samschultzponsys/catflap/releases)
 as soon as it's ready. Each release has a Flatpak bundle (any Linux), an RPM (Fedora),
 a Python wheel (pipx/pip, e.g. Debian and Ubuntu) and a Windows installer.
 
@@ -91,7 +98,7 @@ flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/fl
 ```
 
 ```bash
-curl -L -o ~/Downloads/catflap-<version>.flatpak https://github.com/samschultzponsys/vpn-catflap/releases/download/v<version>/catflap-<version>.flatpak
+curl -L -o ~/Downloads/catflap-<version>.flatpak https://github.com/samschultzponsys/catflap/releases/download/v<version>/catflap-<version>.flatpak
 ```
 
 ```bash
@@ -116,7 +123,7 @@ flatpak install --user -y flathub org.kde.Sdk//6.11 io.qt.PySide.BaseApp//6.11
 ```
 
 ```bash
-git clone https://github.com/samschultzponsys/vpn-catflap && cd vpn-catflap
+git clone https://github.com/samschultzponsys/catflap && cd catflap
 ```
 
 ```bash
@@ -141,6 +148,7 @@ What the sandbox is allowed to do, and why:
 | Network | Gateway APIs, endpoint lookups, update check |
 | `~/.config/autostart` | The *Start at login* option |
 | `~/Downloads` | Importing downloaded `.conf` files; downloading updates |
+| `~/.cert/catflap` | VPN services over OpenVPN: their certificates, where NetworkManager's OpenVPN plugin (and SELinux on Fedora) lets OpenVPN read them |
 
 The Flatpak doesn't need `nmcli`, `ip` or `ping`: it talks to NetworkManager
 over D-Bus and pings with an unprivileged ICMP socket. Its settings live in
@@ -150,7 +158,7 @@ an RPM/pip install, so use **Export/Import** to move between them.
 ### Fedora: RPM
 
 ```bash
-sudo dnf install https://github.com/samschultzponsys/vpn-catflap/releases/download/v<version>/catflap-<version>-1.noarch.rpm
+sudo dnf install https://github.com/samschultzponsys/catflap/releases/download/v<version>/catflap-<version>-1.noarch.rpm
 ```
 
 The RPM also installs PySide6 (for the tray) and wireguard-tools as recommended packages.
@@ -164,13 +172,13 @@ sudo apt install network-manager python3-keyring python3-cryptography python3-py
 ```
 
 ```bash
-pipx install --system-site-packages https://github.com/samschultzponsys/vpn-catflap/releases/download/v<version>/catflap-<version>-py3-none-any.whl
+pipx install --system-site-packages https://github.com/samschultzponsys/catflap/releases/download/v<version>/catflap-<version>-py3-none-any.whl
 ```
 
 ### Windows 10/11
 
 1. Download `catflap-<version>-setup.exe` from the
-   [releases page](https://github.com/samschultzponsys/vpn-catflap/releases) and run it.
+   [releases page](https://github.com/samschultzponsys/catflap/releases) and run it.
    It installs for your user only, so no administrator rights are needed for CatFlap
    itself.
 2. The **Select Components** page shows what gets installed:
@@ -215,7 +223,7 @@ pipx install --system-site-packages https://github.com/samschultzponsys/vpn-catf
 **From source:**
 
 ```bash
-git clone https://github.com/samschultzponsys/vpn-catflap && cd vpn-catflap
+git clone https://github.com/samschultzponsys/catflap && cd catflap
 ```
 
 ```bash
@@ -395,6 +403,132 @@ or later):
 - **pick a WireGuard file** made for this computer, or
 - **type the details**, as for Omada.
 
+### VPN services (Proton VPN, PIA, AirVPN, Mullvad…)
+
+**Add a VPN service** (button at the bottom of the Basic view, **File → Add a VPN
+service…**, or *Add a site → A VPN service*), then choose the file from your provider:
+
+- **WireGuard `.conf`** (recommended; Linux and Windows). Proton VPN: account.protonvpn.com
+  → *Downloads* → *WireGuard configuration*. AirVPN: *Client Area → Config Generator*,
+  tick *WireGuard*. Mullvad, IVPN, Windscribe, Surfshark, NordVPN: their *WireGuard
+  configuration* / *manual setup* page.
+- **OpenVPN `.ovpn`** (Linux, needs NetworkManager's OpenVPN plugin:
+  `sudo dnf install NetworkManager-openvpn` / `sudo apt install network-manager-openvpn`).
+  Private Internet Access offers OpenVPN files and logs in with your PIA username and
+  password. Files with separate `ca.crt`/`.key` files work when those files are in the same
+  folder; CatFlap copies them in. Proton's OpenVPN login is the *OpenVPN / IKEv2 username*
+  from the account page, not your Proton login.
+
+CatFlap reads the file and shows **every setting in it** (server, port, protocol, public
+key, this computer's address, DNS, ciphers, certificates; the private key and password are
+never shown) before anything is created. An OpenVPN file that asks for a login gets
+username and password boxes. Script lines (`up`, `down`, `script-security`…) are ignored
+and listed, since they'd run programs on this computer.
+
+**Use the VPN provider's DNS servers** is on by default, so websites are looked up through
+the VPN (no DNS leaks). Untick it to keep your normal DNS, for example AdGuard Home or
+Pi-hole on your network.
+
+**How it works alongside everything else:**
+
+- **Sites keep working.** Their networks are more specific than the VPN's catch-all route,
+  so they still go into their own tunnels, and each site's own encrypted traffic goes
+  straight to the site's router over your normal internet, not through the VPN. On Linux
+  the VPN's default route lives in its own routing table, chosen by policy rules (as
+  `wg-quick` does it); every CatFlap tunnel marks its own packets (fwmark `51839`) and
+  marked packets skip that table. On Windows the VPN is installed as `0.0.0.0/1` +
+  `128.0.0.0/1`, and WireGuard binds each tunnel to the computer's real default route.
+  Sites made with an older CatFlap pick this up the next time they connect.
+- **Your local network keeps working** (printers, NAS, the router) because more specific
+  routes always win over the VPN's.
+- **Site split DNS keeps working.** A site's `office.lan` still goes to the site's DNS
+  server, because a specific domain always wins over the VPN's catch-all.
+- **AdGuard keeps working.** AdGuard for Linux filters on this computer, before traffic
+  reaches the VPN. With the provider's DNS off, AdGuard Home / Pi-hole on your network keep
+  answering for everything.
+- **One VPN service at a time.** Connecting a second one offers to switch.
+- It never connects by itself, and the health check pings the VPN's DNS server (or 1.1.1.1)
+  through it after connecting.
+
+IPv6: covered when the file gives this computer an IPv6 address (AirVPN, Mullvad). If it
+doesn't (Proton's default files), CatFlap says so: IPv6 traffic then uses your normal
+connection. Windows note: because of the two half routes, WireGuard's own "block untunneled
+traffic" isn't used unless you turn on the [kill switch](#optional-extras-for-vpn-services);
+the half routes are what let sites go around the VPN.
+
+Remove a VPN service like a site (red **✕** in the Basic view, or **Remove…**).
+
+**Several servers.** Click **Servers…** on the VPN service's card (or **Servers…** in the
+Advanced view) and **Add server file…** for each extra file from the same provider (other
+countries or cities). The list shows each server's address and, after **Measure ping**, how
+quickly it answers; **Use this server** (or double-click) switches, reconnecting if it was
+on. Once there are two or more, the card says which one is in use (*Server: NL-12 ▾*).
+Every file is kept in the keyring, like the first, and comes along in *Export everything*.
+OpenVPN servers use the same login as the first file.
+
+#### Optional extras for VPN services
+
+Each one is a setting you can turn on or off; nothing here is needed for a VPN service to
+work.
+
+| Setting | Default | What it does |
+|---|---|---|
+| **Settings → Run a leak test when a VPN service connects** | On | See *Leak test* below |
+| **Settings → Kill switch: block the internet if a VPN service drops** | Off | See *Kill switch* below |
+| **Settings → Connect a VPN service on Wi-Fi I don't trust…** | Off | See *Untrusted Wi-Fi* below |
+| **Servers… → Pick the fastest server each time I connect** (per VPN service) | Off | Before connecting, pings each saved server and uses the quickest. Servers that don't answer ping are skipped; if none answers, the current one is kept |
+
+**Leak test.** Right after a VPN service connects, CatFlap checks three things and shows
+the result on its card (*✓ Leak test passed · websites see 185.159.157.12*, or *⚠* and what's
+wrong, also as a notification):
+
+- **Your public address changed.** It asks `api.ipify.org` for the address websites see,
+  before and after connecting. Same address before and after: traffic isn't going through
+  the VPN.
+- **No IPv6 leak.** It asks `api6.ipify.org` too. If your network has IPv6 and websites
+  still see your real IPv6 address, the VPN file has no IPv6 (Proton's default files):
+  download one with IPv6, or turn IPv6 off for that network.
+- **No DNS leak** (Linux). The VPN's DNS servers must be the ones NetworkManager uses for
+  everything that isn't a site's own domain. Skipped when the VPN service is set to use your
+  own DNS.
+
+A failed test never disconnects you; it only tells you. The test adds a few seconds to
+connecting; turn it off to skip it.
+
+**Kill switch.** With it on, a VPN service that drops (Wi-Fi change, server gone, laptop
+woke up) doesn't let traffic out unprotected: the internet stays blocked until the VPN is
+back. CatFlap notices within seconds, says so, and reconnects every 20 seconds; the card
+and the tray menu have **Unblock internet** if you'd rather go without it. Disconnecting the
+VPN service yourself, removing it or turning the setting off unblocks straight away, and a
+restart always starts unblocked.
+
+- **Linux:** a NetworkManager connection named *catflap kill switch* (a `dummy` interface,
+  `cf-killswitch`) holds the same routing rules as the VPN service plus a catch-all route,
+  with the worst possible metric, into an interface that drops everything. While the VPN is
+  up its own route wins; when it drops, the catch-all is all that's left. Your local network
+  (printers, the router), connected sites and the VPN's own servers stay reachable, so it
+  can reconnect. If your DNS server is on the internet rather than your router, a VPN
+  server given by name may not be found while blocked; most providers' files use addresses.
+- **Windows:** the VPN service is installed with `0.0.0.0/0` and `::/0`, which turns on
+  WireGuard's own *block untunneled traffic*. That also blocks your **sites** while the VPN
+  service is on (CatFlap says so if you try to connect one); turn the kill switch off to use
+  both. OpenVPN isn't supported on Windows anyway.
+
+**Untrusted Wi-Fi.** In **Settings → Connect a VPN service on Wi-Fi I don't trust…**, tick
+the box, pick the VPN service, and list your trusted networks (**Trust “…”** adds the one
+you're on; **Add another…** types a name). Then:
+
+- On any other Wi-Fi (a café, hotel, airport), CatFlap connects the VPN service by itself
+  within a few seconds and says so.
+- Back on a trusted network, or on a cable, it disconnects it again, but only if CatFlap
+  connected it. A VPN service you connected yourself is never disconnected for you, and if
+  another VPN service is already on, nothing changes.
+- Disconnect it yourself on an untrusted network and CatFlap leaves it off until you join a
+  different network. If connecting fails, it doesn't keep retrying on that network.
+
+The Wi-Fi name comes from NetworkManager on Linux and `netsh wlan show interfaces` on
+Windows. CatFlap only looks at it while this setting is on.
+
 ## How-to guides
 
 ### Choose what goes through the tunnel
@@ -477,6 +611,26 @@ If the health check finds no handshake, CatFlap disconnects again and tells
 you the likely cause. Your normal internet is never affected.
 `--force` skips pre-flight errors; `--keep-on-failure` leaves a failing tunnel up
 for debugging.
+
+### Add a phone or tablet (QR code)
+
+With a UniFi gateway added, **File → Add a phone or tablet (QR code)…** creates a VPN client
+for another device on the router and shows a QR code. On the phone, install the WireGuard
+app, tap **＋ → Scan from QR code**, and it's set up. Choose the router and site, name the
+device (*Sam's phone*), tick the networks it should reach (or **Send all of the device's
+internet through this site**), and keep **Use the site's DNS server** on to reach devices
+by name. **Save .conf file…** saves the same config for a device that can't scan.
+
+Nothing about the device is kept on this computer: its private key exists only in the code
+on screen (so don't share a screenshot of it). Remove the device later in the UniFi app
+(Settings → VPN → the WireGuard server's clients), or see it with
+`catflap gateway clients`. Other brands can't create clients through their API; make the
+phone's client in the router's own app. Command line: `catflap device-add GATEWAY "Sam's
+phone" --network LAN` prints the QR code in the terminal (`-o phone.conf` also saves it).
+
+QR codes use the small `segno` package, included in the Flatpak and Windows builds (RPM:
+`sudo dnf install python3-segno` if available; pip: `pip install segno`). Without it the
+dialog offers the .conf file instead.
 
 ### Revoke a device
 
@@ -592,9 +746,13 @@ router without adding a site yet.
 
 ### Basic view
 
-One card per site: its name, its color, its state (*Connected*, *Not
+One card per site and VPN service (and one for AdGuard, if installed: see
+[AdGuard Ad Blocking](#adguard-ad-blocking-linux)): its name, its color, its state (*Connected*, *Not
 connected*, or *Couldn't connect: <reason>*), and one **Connect / Disconnect**
-button. With no sites yet, it shows a big **Add your first site** button.
+button. The red **✕** on the right of a card removes that site: CatFlap asks first
+(*Cancel* is the default, so pressing Enter never deletes anything), offers to also
+delete this computer's access on the router when it can, and disconnects the site
+before removing it. With no sites yet, it shows a big **Add your first site** button.
 
 ### Advanced view
 
@@ -627,46 +785,59 @@ button. With no sites yet, it shows a big **Add your first site** button.
     AdGuard's state; see [AdGuard Ad Blocking (Linux)](#adguard-ad-blocker-linux).
 - **Clicking it:**
   - **Left-click** shows or hides the window.
-  - **Right-click** lists your sites with their status. Click one to connect or
-    disconnect it; each shows a short status (*Connected*, *Not connected*,
-    *You're here*…). The menu also has **Add a site…**, **Open CatFlap**,
+  - **Right-click** lists your sites, then VPN services, then AdGuard, with their
+    status. Click one to connect or disconnect it (AdGuard: turn it on or off); each
+    shows a short status (*Connected*, *Not connected*, *You're here*…). The menu also
+    has **Add a site…**, **Add a VPN service…**, **Open CatFlap**,
     **Check for updates…** (it reads **Update to X.Y…** once a newer version is
-    known), **Copy diagnostics** and **Quit**.
+    known) and **Quit**.
 - **Notifications** on connect, disconnect and failure, with the reason in plain words.
-- **A site that stops answering.** WireGuard stays "connected" even when the router no
-  longer replies (its address changed, it restarted, or the internet dropped at one
-  end). When nothing has come back from a connected site for 3 minutes, CatFlap shows
-  *⚠ Not answering* for it and reconnects it (at most every 10 minutes). Turn that off
-  under **Settings → Reconnect a site that stops answering**; you then get a
-  notification and a **Reconnect** item in the tray menu instead.
-- **Copy diagnostics** puts a report on the clipboard for a bug report: versions, how
-  CatFlap was installed, each site's state and the end of the log. Keys, passwords,
-  tokens and router addresses are removed. `catflap diagnostics` prints the same.
+- **A connection that stops answering.** WireGuard stays "connected" even when the other
+  end no longer replies (the router's address changed, it restarted, or the internet
+  dropped at one end). When nothing has come back for 3 minutes, CatFlap shows
+  *⚠ Not answering* and reconnects it (at most every 10 minutes). Turn that off under
+  **Settings → Reconnect a site that stops answering**; you then get a notification and a
+  **Reconnect** item in the tray menu instead.
 
 ### AdGuard Ad Blocking (Linux)
 
 CatFlap doesn't block ads itself. If you've installed **AdGuard for Linux** (the
-`adguard-cli` app from adguard.com, with your license activated), CatFlap gives it the
-tray controls the AdGuard Windows app has. Nothing appears if it isn't installed.
+`adguard-cli` app from adguard.com, with your license activated), CatFlap lists AdGuard
+**like any other connection**, and gives it the controls the AdGuard Windows app has.
+Nothing appears if it isn't installed.
 
-**The shield on the tray icon** (top-left; the VPN dot stays bottom-right):
+**Where it shows up:**
 
-| Shield | AdGuard |
+| Place | What you see |
 |---|---|
-| Red outline with **!** | Flatpak: AdGuard runs, but CatFlap needs permission to control it |
-| Green with a tick | Protecting |
-| Amber with a pause mark | Paused (by CatFlap's **Pause**) |
-| White with a grey slash | Turned off |
-| None | Not installed, or the shield is turned off in Settings |
+| Basic view | An **AdGuard Ad Blocking** card (after your sites and VPN services) with its shield and state. **Turn off / Turn on / Resume** works like Connect / Disconnect; **Pause ▾** (while protecting) pauses it for 5 min, 30 min, 1 hour or until you resume; **Update to X** appears in the card when an update is out; **⋯** opens the AdGuard menu |
+| Advanced view | An **AdGuard Ad Blocking** row in the Sites table, with **Turn off/on**, **Check HTTPS filtering…** and **AdGuard ▾** (the AdGuard menu); the details pane shows `adguard-cli status` |
+| Tray menu | Under *Ad blocking*: **AdGuard: <state> (Turn off)** (click to turn it on/off, like a site), **⬆ Update AdGuard to X…** when there's an update, and **AdGuard options ▸** (the AdGuard menu) |
+| Menu bar | An **AdGuard** menu (the AdGuard menu) |
 
-Hovering the icon says the same in words (*AdGuard: Paused, 8 min left*).
-**Settings → AdGuard Ad Blocking → Show AdGuard's status on the tray icon** hides the shield.
+**The AdGuard menu** is the same everywhere:
 
-**Why am I still seeing ads?** (tray → **AdGuard ▸**, or `catflap adguard ads-check`).
-AdGuard for Linux comes with much less switched on than the Windows app, so the same
-license blocks fewer ads. This check compares your settings with the Windows app's and
-offers a fix for each difference (**Fix all** does them together; `catflap adguard ads-fix`
-from a terminal). Restart your browsers afterwards.
+- **Turn off / Turn on / Resume AdGuard now**
+- **Pause:** *for 5 minutes / 30 minutes / 1 hour / until I resume*. CatFlap turns it back on
+  when the time is up (CatFlap must be running then). If AdGuard is started some other way
+  while paused, the pause is forgotten.
+- **Updates:** *Update AdGuard to X…* (or *Update AdGuard…*) and *Check for AdGuard and
+  filter updates*. The update runs in a terminal so you can see progress and type your
+  password if asked; AdGuard can't update while it's running, so CatFlap stops it, updates,
+  and starts it again. CatFlap also shows a notification once per new version.
+- **HTTPS filtering:** *Why am I still seeing ads?…* (below), *Check HTTPS filtering…*,
+  *Exclude an app from HTTPS filtering…*,
+  *Set up the HTTPS filtering certificate…* (`cert`, in a terminal).
+- **More:** *Show filter lists*, *Connect the AdGuard browser extension*
+  (`install-browser-integration`), *License information*, *Start AdGuard when the computer
+  starts…* (`install-service`), *Run AdGuard setup in a terminal…* (`configure`), and *Show
+  AdGuard's shield on the tray icon*.
+
+**Why am I still seeing ads?** (`catflap adguard ads-check`). AdGuard for Linux comes with
+much less switched on than the Windows app, so the same license blocks fewer ads. This
+check compares your settings with the Windows app's and offers a fix for each difference
+(**Fix all** does them together; `catflap adguard ads-fix` from a terminal). Restart your
+browsers afterwards.
 
 | Check | Why it matters |
 |---|---|
@@ -681,24 +852,21 @@ from a terminal). Restart your browsers afterwards.
 | Firefox / Chrome own encrypted DNS | Goes around AdGuard's DNS; CatFlap switches Firefox's off (in `user.js`); Chrome's you turn off in its settings |
 | Browsers AdGuard doesn't know | Zen, Floorp, Thorium… aren't in AdGuard's browser list, so their HTTPS isn't filtered; CatFlap adds the running ones |
 
-**Tray menu:**
+**The shield on the tray icon** (top-left; the VPN dot stays bottom-right):
 
-- **AdGuard Ad Blocking: <state>**: tick to turn protection on, untick to turn it off
-  (`adguard-cli start` / `stop`).
-- **Pause AdGuard ▸** *For 5 minutes / 30 minutes / 1 hour / Until I resume*: stops
-  protection and turns it back on when the time is up (CatFlap must be running then).
-  **Resume AdGuard now** ends a pause early. If AdGuard is started some other way while
-  paused, the pause is forgotten.
-- **Update AdGuard to X…**: appears when `adguard-cli` reports a newer version (CatFlap
-  also shows a notification, once per version). It runs in a terminal so you can see
-  progress and type your password if asked. AdGuard can't update while it's running, so
-  CatFlap stops it, updates, and starts it again.
-- **AdGuard ▸** *Check HTTPS filtering…*, *Exclude an app from HTTPS filtering…*,
-  *Show filter lists*, *Check for AdGuard and filter updates*, *Connect the AdGuard
-  browser extension* (`install-browser-integration`), *License information*
-  (`license`), and in a terminal: *Set up the HTTPS filtering certificate…* (`cert`),
-  *Start AdGuard when the computer starts…* (`install-service`), *Update AdGuard…*
-  (`update`), *Run AdGuard setup…* (`configure`). Last, *Show status on the tray icon*.
+| Shield | AdGuard |
+|---|---|
+| Red outline with **!** | Flatpak: AdGuard runs, but CatFlap needs permission to control it |
+| Green with a tick | Protecting |
+| Amber with a pause mark | Paused (by CatFlap's **Pause**) |
+| White with a grey slash | Turned off |
+| None | Not installed, or the shield is turned off in Settings |
+
+Hovering the icon says the same in words (*AdGuard: Paused, 8 min left*). *Show
+AdGuard's shield on the tray icon* in the AdGuard menu hides the shield.
+
+AdGuard works together with sites and VPN services: it filters on this computer before
+traffic goes into any tunnel.
 
 Tested with AdGuard CLI 1.5.
 
@@ -711,7 +879,8 @@ open a terminal to run the command.
 running on the computer (its proxy answers, or it re-signs HTTPS), it pops up the one
 command to run, with **Copy** and **I've run it: Restart CatFlap**. Until it's allowed,
 CatFlap asks at every start (unless you tick *Don't ask again*), shows a red **!** shield
-on its tray icon, and the tray menu has **⚠ Let CatFlap control AdGuard…**. The command
+on its tray icon, and the AdGuard card, row and tray line say *CatFlap needs permission
+to control it* with an **Allow…** button. The command
 (it lets CatFlap run commands outside the sandbox; the RPM doesn't need it):
 
 ```bash
@@ -774,13 +943,15 @@ the gateway's address to AdGuard's HTTPS exclusions.
   **Settings → Ask again what the close button does** brings the question back.
   Connected sites stay connected either way.
 - **Settings:** *Start CatFlap when I log in*, *Check for updates automatically*,
-  on Linux *Keep sites in the system's VPN list* (see below), and
-  **AdGuard Ad Blocking ▸** (*Show AdGuard's status on the tray icon*, *Check
-  HTTPS filtering…*, *Exclude an app from HTTPS filtering…*).
+  on Linux *Keep sites in the system's VPN list* (see below), *Run a leak test when a VPN
+  service connects* (and the other [VPN service extras](#optional-extras-for-vpn-services)),
+  *Check for other VPN software…* and *Tray icon when connected*. AdGuard has its own
+  **AdGuard** menu.
 - **File:** *Export everything…* and *Import from another computer…* (locked with
   a passphrase).
-- **Help:** *Setup guide…*, *Check for updates…*, and *About* (version, and **how
-  CatFlap was installed**).
+- **Help:** *Setup guide…*, *Check for updates…*, **Copy diagnostics…** (see
+  [Troubleshooting](#copy-diagnostics)), and *About* (version, and **how CatFlap was
+  installed**).
 
 The window picks up changes made with the command line within a few seconds.
 
@@ -808,6 +979,7 @@ Exit codes: `0` ok, `1` error, `2` usage, `3` checks failed.
 |---|---|
 | `catflap version` | Version and install method |
 | `catflap update [--check] [-y]` | Check for a new release; update automatically or show how |
+| `catflap cleanup [--yes] [--runtimes]` | List (and remove) old or duplicate CatFlap installs; also deletes old update downloads and fixes a stale start-at-login entry |
 | `catflap gateway add NAME --vendor {unifi,omada,alta,generic} [--cloud [--console C]] [--url URL] [--tofu \| --fingerprint FP \| --ca-file F \| --insecure] [--api-key-stdin] [--username U] [--password-stdin] [--legacy-controller]` | Add or update a gateway |
 | `catflap gateway consoles` | List the UniFi consoles on a unifi.ui.com account |
 | `catflap gateway list` | List gateways |
@@ -818,7 +990,8 @@ Exit codes: `0` ok, `1` error, `2` usage, `3` checks failed.
 | `catflap gateway clients NAME [--site S]` | List VPN clients (devices); this PC's are marked |
 | `catflap provision GATEWAY NAME [--site S] [--network N]… [--device D] [--server S] [--endpoint H] [--dns-domain D --dns-server IP] [--color C] [--replace] [--no-install]` | Create a client for this device and the connection |
 | `catflap import FILE NAME [--vendor V] [--route CIDR]… [--gateway G --site S --network N…] [--endpoint H] [--dns-domain …] [--color C] [--replace] [--no-install]` | Safely import a `.conf` |
-| `catflap list` | Sites grouped by gateway, with status |
+| `catflap vpn-add FILE [NAME] [--label L] [--username U] [--password-stdin] [--own-dns] [--color C] [--replace] [--no-install]` | Add a VPN service from its WireGuard `.conf` or OpenVPN `.ovpn` (prints every setting in the file). Password: `--password-stdin`, `CATFLAP_VPN_PASSWORD`, an `auth-user-pass` file next to the `.ovpn`, or a prompt |
+| `catflap list` | Sites grouped by gateway (VPN services on their own), with status |
 | `catflap show NAME` | Show a profile |
 | `catflap set NAME [--endpoint H] [--route CIDR]… [--color C] [--ping-target IP] [--dns-domain D --dns-server IP \| --no-dns]` | Change a profile |
 | `catflap apply NAME \| --all` | Re-create the OS connection from the profile |
@@ -831,6 +1004,9 @@ Exit codes: `0` ok, `1` error, `2` usage, `3` checks failed.
 | `catflap export FILE [--gateways-only] [--plaintext]` | Export everything, encrypted |
 | `catflap import-bundle FILE [--overwrite] [--no-install]` | Import an export |
 | `catflap suggest-subnet N` | Suggest `10.250.N.0/28` and check it's free |
+| `catflap device-add GATEWAY DEVICE [--site S] [--network N]… [--all-traffic] [--no-dns] [-o FILE] [--no-qr]` | Create a client for another device (phone, tablet) and print its QR code |
+| `catflap vpn-server NAME [list \| ping \| add FILE [--label L] \| use ID \| remove ID \| fastest on\|off]` | A VPN service's saved servers (`*` marks the one in use; `ping` measures them) |
+| `catflap diagnostics [-o FILE]` | Print (or save) a report for asking for help; no keys or passwords |
 | `catflap tray [--minimized]` | Start the tray app |
 | `catflap adguard [status]` | AdGuard for Linux: its state (*Protecting*, *Paused…*, *Turned off*), and whether an AdGuard update is available |
 | `catflap adguard on \| off` | Turn AdGuard protection on or off |
@@ -855,7 +1031,7 @@ Each item maps to a numbered problem in [docs/TEST-CHECKLIST.md](docs/TEST-CHECK
 |---|---|---|
 | 1 | Server never "Created" → no handshake | Checks the server exists and is applied before provisioning; health check after connect; names the cause |
 | 2 | Interface name ≤ 15 chars / no spaces | `cf-<name>` sanitized and de-duplicated; verified after import |
-| 3 | Full tunnel blackholes internet | `0.0.0.0/0` and `::/0` removed; `never-default`; only chosen networks routed |
+| 3 | Full tunnel blackholes internet | `0.0.0.0/0` and `::/0` removed; `never-default`; only chosen networks routed. (VPN services are full tunnels on purpose, in their own routing table, with sites and the local network routed around them) |
 | 4 | DNS hijack via `~` search domain | DNS removed; `dns-search` cleared on IPv4 and IPv6 and **read back to verify** |
 | 5 | Gateway's ULA IPv6 | IPv6 addresses and routes dropped; `ipv6.method disabled` |
 | 6 | Idle tunnel drops behind NAT | `PersistentKeepalive = 25` |
@@ -875,8 +1051,9 @@ Each item maps to a numbered problem in [docs/TEST-CHECKLIST.md](docs/TEST-CHECK
 | API keys, passwords, WireGuard private keys | System keyring (service `catflap`) | Windows Credential Manager |
 | Keyring fallback (`CATFLAP_SECRETS=file`) | `~/.config/catflap/secrets.json` (0600) | same folder |
 | The live connection | NetworkManager connection `catflap <name>` | `%LOCALAPPDATA%\catflap\tunnels\cf-<name>.conf` + tunnel service `WireGuardTunnel$cf-<name>` |
+| OpenVPN certificates (VPN services) | `~/.cert/catflap/<name>/` (0600); the `.ovpn` itself and the password are in the keyring | – (OpenVPN isn't supported on Windows yet) |
 | WireGuard engine | – (NetworkManager has WireGuard built in) | `C:\Program Files\CatFlap\WireGuard\` (`wireguard.exe`, `wg.exe`) |
-| Log file | `~/.local/state/catflap/catflap.log`; Flatpak: `~/.var/app/io.github.samschultzponsys.CatFlap/.local/state/catflap/` | `%LOCALAPPDATA%\CatFlap\logs\catflap.log` |
+| Log file (its end is in *Copy diagnostics*) | `~/.local/state/catflap/catflap.log`; Flatpak: `~/.var/app/io.github.samschultzponsys.CatFlap/.local/state/catflap/` | `%LOCALAPPDATA%\CatFlap\logs\catflap.log` |
 
 Private keys are generated on the device. With `provision`, the gateway only
 ever sees the public key.
@@ -886,10 +1063,17 @@ ever sees the public key.
 - Versions are **`MAJOR.MINOR`**. The minor number runs 0–9 and then rolls over:
   `1.1 → 1.2 → … → 1.9 → 2.0`. Every release is tagged `vMAJOR.MINOR`.
 - CatFlap checks GitHub for a newer release every time it starts and every 6 hours while
-  it runs; you can turn this off in the tray settings. The first time it finds a new
-  version it opens the update window; after that it reminds you with a notification and
-  the tray menu's **Update to X…** item.
-  `catflap update --check` checks on demand.
+  it runs (**Settings → Check for updates automatically**).
+- **Settings → Install updates automatically** (on by default) installs a new version by
+  itself and restarts CatFlap into it, with a short notification; connected sites stay
+  connected. That works with no click on **Windows**, with **pip / pipx**, and with the
+  **Flatpak** once you've allowed it to run commands on your computer (below). An **RPM**,
+  **.deb** or **system-wide Flatpak** needs your administrator password, so for those the
+  update window opens instead: one click and your password. If something is connecting or
+  a window is open, it waits a minute. Turn the setting off to always get the update
+  window first. If an automatic install fails, the update window opens with what's left
+  to do.
+  `catflap update --check` checks on demand; `catflap update -y` installs.
 - CatFlap **detects how it was installed** and updates accordingly. The method is
   shown by `catflap version` and in **Help → About**:
 
@@ -897,7 +1081,7 @@ ever sees the public key.
 |---|---|---|
 | RPM | `pkexec dnf install <release rpm>` | `sudo dnf install <release rpm URL>` |
 | .deb (none published yet) | `pkexec apt-get install ./<deb>` | `sudo apt install ./catflap_<v>_all.deb` |
-| Flatpak | downloads the new bundle to `~/Downloads`; installs it too if you allowed it (below) | `flatpak install --user -y ~/Downloads/catflap-<v>.flatpak` |
+| Flatpak | downloads the new bundle to `~/Downloads`; installs it too if you allowed it (below), into the **same installation** (user or system) the running copy came from | `flatpak install --user -y ~/Downloads/catflap-<v>.flatpak` (`--system` for a system-wide install) |
 | pipx | `pipx install --force <wheel>` | same |
 | pip | `pip install --upgrade <wheel>` | same |
 | Windows installer | downloads and runs the installer | download from the release page |
@@ -941,6 +1125,32 @@ on the host, so it's off by default):
 ```bash
 flatpak override --user --talk-name=org.freedesktop.Flatpak io.github.samschultzponsys.CatFlap
 ```
+
+### Old or duplicate installs
+
+Over time a computer can end up with more than one CatFlap: a Flatpak in both the user and
+the system installation (older versions of the updater always installed for the user,
+even when CatFlap came system-wide), or a Flatpak next to an RPM, pip or pipx copy. Each
+adds a CatFlap entry to the app menu, and an old one may start instead of the new one.
+
+With **Settings → Look for old or duplicate CatFlap installs** on (the default), CatFlap
+looks once at its first start and after every update, and **Settings → Clean up old CatFlap
+installs now…** looks any time. Then:
+
+- **Without asking**, it deletes update files it downloaded earlier (old
+  `catflap-<v>.flatpak` / `.rpm` / `-setup.exe` files in Downloads and temporary folders)
+  and, if *Start CatFlap when I log in* is on but the login entry starts a different or
+  missing copy, points it back at this one.
+- **It asks** before removing anything else: a list of the other copies it found, each
+  with a ticked checkbox (the copy you're running is never listed), plus, for Flatpak
+  users, *Also remove unused Flatpak runtimes* (old runtime versions no app uses any more).
+  Copies you untick aren't offered again automatically. Removing a system-wide Flatpak, an
+  RPM or a .deb asks for your password. Your sites, VPN services and settings are shared
+  by every copy, so nothing is lost.
+
+The Flatpak needs the same one-time permission as for automatic updates to see other
+installs. Command line: `catflap cleanup` lists them, `catflap cleanup --yes [--runtimes]`
+removes them.
 
 Maintainers: `scripts/bump_version.py` moves to the next version (with rollover)
 in every file. Then add a `CHANGELOG.md` entry and push to `main`: the release
@@ -986,6 +1196,17 @@ Run these tasks as the desktop user (`become: false`). Without a desktop session
 also set `CATFLAP_SECRETS=file`.
 
 ## Troubleshooting
+
+### Copy diagnostics
+
+**Help → Copy diagnostics (for asking for help)…** (or `catflap diagnostics`) collects one
+plain-text report and copies it to the clipboard: CatFlap's version and install type, every
+connection's settings and state, the last message for each, CatFlap's settings, AdGuard's
+status, and this computer's routing rules, routes and DNS (Linux: `ip rule`, `ip route`,
+NetworkManager and `resolvectl`; Windows: `route print` and `netsh`). It never contains keys
+or passwords: those stay in the keyring, and anything that looks like a key is replaced by
+`<key>`. It does contain your connections' addresses, so share it only with whoever's
+helping you.
 
 ### Other VPN software
 

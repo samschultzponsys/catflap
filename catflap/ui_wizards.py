@@ -7,7 +7,9 @@
     unifi.ui.com, pick the console) or directly on the local network;
   - TP-Link Omada / other routers: CatFlap creates this computer's keys, you add
     it as a WireGuard peer on the router and type a few values back;
-  - Alta Labs / other: pick a WireGuard file downloaded from the router.
+  - Alta Labs / other: pick a WireGuard file downloaded from the router;
+  - a VPN service (Proton VPN, PIA, AirVPN, Mullvad...): pick its WireGuard or
+    OpenVPN file; every setting in it is shown before anything is created.
 * :class:`GatewayWizard` - add a UniFi console without adding a site yet.
 
 Whatever the route, the result is a WireGuard connection with CatFlap's safe
@@ -23,7 +25,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import keys, netutil
-from .core import Manager
+from .core import Manager, read_vpn_file
 from .drivers import get_driver_class
 from .drivers.base import GatewayConfig
 from .http import fetch_fingerprint
@@ -55,7 +57,30 @@ VENDORS = [
                           "and pick it here."),
     ("generic", "Another WireGuard router", "Use a WireGuard file from your router, or type its "
                                             "details."),
+    ("vpn", "A VPN service (Proton VPN, PIA, AirVPN, Mullvad…)",
+     "Send all your internet traffic through a VPN provider, using the WireGuard (.conf) or "
+     "OpenVPN (.ovpn) file from your account. Your sites keep working while it's on."),
 ]
+
+VPN_HELP = """
+<p><b>Get a config file from your VPN provider</b>, then choose it below. CatFlap reads it
+and shows every setting before anything is created.</p>
+<ul>
+<li><b>Proton VPN:</b> account.protonvpn.com → <i>Downloads</i> → <i>WireGuard
+    configuration</i>: pick a name for this device, the platform <i>Linux</i> (also fine on
+    Windows) and a server, then <i>Create</i> and download the .conf.</li>
+<li><b>AirVPN:</b> airvpn.org → <i>Client Area</i> → <i>Config Generator</i>: choose
+    <i>Linux</i>, tick <i>WireGuard</i> (or OpenVPN), pick a server or country and download.</li>
+<li><b>Mullvad, IVPN, Windscribe, Surfshark, NordVPN…:</b> look for <i>WireGuard
+    configuration</i> or <i>OpenVPN configuration</i> (often under <i>Manual setup</i>).</li>
+<li><b>Private Internet Access:</b> PIA offers OpenVPN files (privateinternetaccess.com →
+    <i>OpenVPN configuration files</i>, unzip, pick a region's .ovpn) and logs in with your
+    PIA username and password.</li>
+</ul>
+<p><small>WireGuard is faster and works on Linux and Windows. OpenVPN needs NetworkManager's
+OpenVPN plugin (Linux only for now). Your sites stay reachable while the VPN is on: CatFlap
+sends their traffic straight to their routers, around the VPN.</small></p>
+"""
 
 UNIFI_CLOUD_HELP = """
 <p><b>Get a UniFi cloud API key</b> (one time, about a minute, from any computer):</p>
@@ -238,7 +263,7 @@ NETWORK_HELP = {
 }
 
 P_VENDOR, P_LOGIN, P_SITE, P_SERVER, P_NETWORKS, P_FILE, P_NAME, P_DONE = range(8)
-P_CONSOLE, P_METHOD, P_MANUAL, P_SITE_NETS = range(8, 12)
+P_CONSOLE, P_METHOD, P_MANUAL, P_SITE_NETS, P_VPN = range(8, 13)
 
 
 def _title(text: str) -> "QtWidgets.QLabel":
@@ -400,6 +425,7 @@ class VendorPage(_Page):
         w.manual_cfg = None
         w.file_routes = []
         w.unifi_file = False
+        w.vpn_file = None
         if self.choice == "existing":
             w.gateway = self.existing.currentData()
             w.sites = []
@@ -413,6 +439,8 @@ class VendorPage(_Page):
             return P_FILE if self.use_file.isChecked() else P_LOGIN
         if c == "alta":
             return P_FILE
+        if c == "vpn":
+            return P_VPN
         return P_METHOD
 
 
@@ -1065,6 +1093,129 @@ class SiteNetworksPage(_Page):
         return P_NAME
 
 
+class VpnPage(_Page):
+    """A VPN service's WireGuard or OpenVPN file: show everything in it, ask for a login."""
+
+    def __init__(self, wiz: "SiteWizard"):
+        super().__init__()
+        self.wiz = wiz
+        self.vf = None
+        self.setTitle("Add a VPN service")
+        self.setSubTitle("All your internet traffic goes through it while it's on; your sites "
+                         "keep working alongside it.")
+        lay = QtWidgets.QVBoxLayout(self)
+        self.help = QtWidgets.QTextBrowser()
+        self.help.setOpenExternalLinks(True)
+        self.help.setHtml(VPN_HELP)
+        lay.addWidget(self.help, 2)
+        row = QtWidgets.QHBoxLayout()
+        self.path = QtWidgets.QLineEdit()
+        self.path.setPlaceholderText("…/Downloads/provider-server.conf or .ovpn")
+        browse = QtWidgets.QPushButton("Choose file…")
+        browse.clicked.connect(self._browse)
+        row.addWidget(self.path, 1)
+        row.addWidget(browse)
+        lay.addLayout(row)
+        self.problem = _title("")
+        self.problem.setStyleSheet("color: #DC2626")
+        self.problem.hide()
+        lay.addWidget(self.problem)
+        self.table = QtWidgets.QTableWidget(0, 2)
+        self.table.setHorizontalHeaderLabels(["Setting", "Value from the file"])
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.setWordWrap(True)
+        self.table.hide()
+        lay.addWidget(self.table, 3)
+        self.login = QtWidgets.QWidget()
+        form = QtWidgets.QFormLayout(self.login)
+        form.setContentsMargins(0, 0, 0, 0)
+        self.user = QtWidgets.QLineEdit()
+        self.pw = QtWidgets.QLineEdit()
+        self.pw.setEchoMode(QtWidgets.QLineEdit.Password)
+        form.addRow("VPN username", self.user)
+        form.addRow("VPN password", self.pw)
+        form.addRow(_title("<small>Many providers use separate VPN credentials (Proton: "
+                           "<i>OpenVPN / IKEv2 username</i> on the account page), not your "
+                           "website login. Saved only in this computer's keyring.</small>"))
+        self.login.hide()
+        lay.addWidget(self.login)
+        self.use_dns = QtWidgets.QCheckBox("Use the VPN provider's DNS servers (recommended: "
+                                           "stops DNS leaks)")
+        self.use_dns.setChecked(True)
+        self.use_dns.setToolTip(
+            "On: websites are looked up by the VPN provider, through the VPN. Sites' own\n"
+            "names (split DNS) still go to the site, and AdGuard on this computer keeps\n"
+            "filtering.\nOff: keep your normal DNS, e.g. AdGuard Home or Pi-hole on your network.")
+        lay.addWidget(self.use_dns)
+        self.path.textChanged.connect(self._load)
+        for w in (self.user, self.pw):
+            w.textChanged.connect(self.completeChanged)
+
+    def _browse(self) -> None:
+        start = str(Path.home() / "Downloads")
+        f, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "VPN config file", start,
+            "VPN configuration (*.conf *.ovpn);;WireGuard (*.conf);;OpenVPN (*.ovpn);;All files (*)")
+        if f:
+            self.path.setText(f)
+
+    def _load(self) -> None:
+        self.vf = None
+        path = self.path.text().strip()
+        self.table.hide()
+        self.login.hide()
+        self.problem.hide()
+        if path and os.path.isfile(path):
+            try:
+                self.vf = read_vpn_file(path)
+            except Exception as e:  # noqa: BLE001
+                self.problem.setText(f"Can't use this file: {friendly_error(e)}")
+                self.problem.show()
+        if self.vf:
+            self.help.setMaximumHeight(110)
+            rows = self.vf.summary
+            self.table.setRowCount(len(rows))
+            for i, (k, v) in enumerate(rows):
+                self.table.setItem(i, 0, QtWidgets.QTableWidgetItem(k))
+                self.table.setItem(i, 1, QtWidgets.QTableWidgetItem(v))
+            self.table.resizeColumnToContents(0)
+            self.table.resizeRowsToContents()
+            self.table.show()
+            if self.vf.needs_login:
+                if not self.user.text():
+                    self.user.setText(self.vf.config.username)
+                if not self.pw.text():
+                    self.pw.setText(self.vf.config.password)
+                self.login.show()
+            if self.vf.tunnel == "openvpn" and os.name == "nt":
+                self.problem.setText("OpenVPN files aren't supported on Windows yet. Download "
+                                     "the WireGuard version from your provider instead.")
+                self.problem.show()
+        else:
+            self.help.setMaximumHeight(16777215)
+        self.completeChanged.emit()
+
+    def isComplete(self) -> bool:  # noqa: N802 (Qt API)
+        if not self.vf or (self.vf.tunnel == "openvpn" and os.name == "nt"):
+            return False
+        return not self.vf.needs_login or bool(self.user.text().strip() and self.pw.text())
+
+    def validatePage(self) -> bool:  # noqa: N802 (Qt API)
+        w = self.wiz
+        w.vpn_file = self.vf
+        w.vpn_user = self.user.text().strip() if self.vf.needs_login else None
+        w.vpn_password = self.pw.text() if self.vf.needs_login else None
+        w.vpn_dns = self.use_dns.isChecked()
+        w.conf_path = None
+        w.manual_cfg = None
+        return True
+
+    def nextId(self) -> int:  # noqa: N802 (Qt API)
+        return P_NAME
+
+
 class NamePage(_Page):
     def __init__(self, wiz: "SiteWizard"):
         super().__init__()
@@ -1085,7 +1236,12 @@ class NamePage(_Page):
         lay.addStretch(1)
 
     def initializePage(self) -> None:  # noqa: N802 (Qt API)
-        if not self.name.text():
+        vf = getattr(self.wiz, "vpn_file", None)
+        if vf is not None:
+            self.setSubTitle("The color is used for the tray icon while the VPN is on.")
+            if not self.name.text():
+                self.name.setText(vf.provider or "VPN")
+        elif not self.name.text():
             site = getattr(self.wiz, "site", None)
             self.name.setText(site.name if site and site.name.lower() != "default" else "")
         self.colors.first_unused({p.color for p in self.wiz.m.store.profiles().values()})
@@ -1102,7 +1258,11 @@ class NamePage(_Page):
             return False
         name = m.unique_profile_name(label)
         color = self.colors.color()
-        if w.manual_cfg is not None:
+        if w.vpn_file is not None:
+            fn = lambda: m.import_vpn(w.vpn_file.path, name, label=label, color=color,  # noqa: E731
+                                      username=w.vpn_user, password=w.vpn_password,
+                                      use_vpn_dns=w.vpn_dns, vpn_file=w.vpn_file)
+        elif w.manual_cfg is not None:
             fn = lambda: m.import_peer(w.manual_cfg, name, vendor=w.vendor, routes=w.routes,  # noqa: E731
                                        color=color, label=label)
         elif w.conf_path:
@@ -1138,6 +1298,19 @@ class DonePage(_Page):
 
     def initializePage(self) -> None:  # noqa: N802 (Qt API)
         p = self.wiz.result.profile
+        if p.is_vpn:
+            dns = ("websites are looked up by the VPN provider" if p.vpn_dns
+                   else "your normal DNS stays in use")
+            notes = "".join(f"<li>{n}</li>" for n in p.warnings)
+            self.text.setText(
+                f"<p><b>{p.display}</b> is ready.</p><ul>"
+                "<li>while it's on, all your internet traffic goes through it</li>"
+                f"<li>{dns}</li>"
+                "<li>your sites keep working alongside it: their traffic goes straight to "
+                "their routers, around the VPN</li>"
+                "<li>it never connects by itself</li>" + notes + "</ul>"
+                "<p>Turn it on any time from the CatFlap window or the tray menu.</p>")
+            return
         self.text.setText(
             f"<p><b>{p.display}</b> is ready.</p>"
             "<p>CatFlap set it up safely:</p><ul>"
@@ -1152,10 +1325,10 @@ class DonePage(_Page):
 
 
 class SiteWizard(_Wizard):
-    def __init__(self, manager: Manager, parent=None):
+    def __init__(self, manager: Manager, parent=None, start_vpn: bool = False):
         super().__init__(parent)
         self.m = manager
-        self.vendor = "unifi"
+        self.vendor = "vpn" if start_vpn else "unifi"
         self.gateway: str | None = None
         self.cloud_key: str | None = None
         self.sites: list = []
@@ -1167,9 +1340,13 @@ class SiteWizard(_Wizard):
         self.conf_path: str | None = None
         self.manual_cfg = None
         self.endpoint: str | None = None
+        self.vpn_file = None
+        self.vpn_user: str | None = None
+        self.vpn_password: str | None = None
+        self.vpn_dns = True
         self.result = None
         self.connect_after = False
-        self.setWindowTitle("Add a site")
+        self.setWindowTitle("Add a VPN service" if start_vpn else "Add a site")
         self.setWizardStyle(QtWidgets.QWizard.ModernStyle)
         self.setPixmap(QtWidgets.QWizard.LogoPixmap, app_icon().pixmap(56, 56))
         self.setOption(QtWidgets.QWizard.NoBackButtonOnLastPage, True)
@@ -1180,10 +1357,11 @@ class SiteWizard(_Wizard):
             P_SITE: SitePage(self), P_SERVER: ServerPage(self), P_NETWORKS: NetworksPage(self),
             P_METHOD: MethodPage(self), P_FILE: FilePage(self), P_MANUAL: ManualPage(self),
             P_SITE_NETS: SiteNetworksPage(self), P_NAME: NamePage(self), P_DONE: DonePage(self),
+            P_VPN: VpnPage(self),
         }
         for pid, page in self.pages.items():
             self.setPage(pid, page)
-        self.setStartId(P_VENDOR)
+        self.setStartId(P_VPN if start_vpn else P_VENDOR)
 
 
 class GatewayWizard(_Wizard):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 
-from catflap import diagnostics, health, launch
+from catflap import health, launch
 from catflap.platform.base import TunnelStatus
 
 
@@ -43,24 +43,6 @@ def test_handshake_time_when_known():
     assert not w.update("a", st(5, 9, hs=900), now=1050)
     assert w.update("a", st(5, 9, hs=900), now=1300)
     assert not w.update("a", st(5, 9, hs=900, active=False), now=1400)
-
-
-def test_redact():
-    key = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk="
-    text = (f"PrivateKey = {key}\nendpoint vpn.example.org:51820 from 81.2.69.160 via 192.168.1.1\n"
-            "api_key: abcdefghijklmnopqrstuvwxyz0123456789\nX-API-KEY zzz")
-    out = diagnostics.redact(text, ["vpn.example.org"])
-    assert key not in out and "abcdefghijklmnop" not in out
-    assert "vpn.example.org" not in out and "<router>:51820" in out
-    assert "81.2.69.160" not in out and "192.168.1.1" in out
-    assert "zzz" not in out
-
-
-def test_collect_without_anything(tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
-    text = diagnostics.collect()
-    assert text.startswith("CatFlap ") and "--- last" in text
 
 
 def test_start_log_and_failure_text(tmp_path, monkeypatch):

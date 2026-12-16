@@ -102,6 +102,38 @@ def make_safe(cfg: PeerConfig, routes: list[str] | None = None) -> SafeResult:
     return SafeResult(config=safe, warnings=warnings, removed=removed)
 
 
+def make_safe_vpn(cfg: PeerConfig, use_dns: bool = True) -> SafeResult:
+    """A VPN service (all internet traffic): the opposite of a split tunnel, on purpose.
+
+    Routes everything (IPv6 too when the file gives this computer an IPv6 address),
+    keeps the provider's DNS servers when ``use_dns``, and sets keepalive 25. It's
+    still on-demand only: CatFlap never connects it by itself.
+    """
+    warnings: list[str] = []
+    removed: list[str] = []
+    v4 = [a for a in cfg.addresses if netutil.net(a).version == 4]
+    v6 = [a for a in cfg.addresses if netutil.net(a).version == 6]
+    if not v4:
+        raise SafetyError("the config has no IPv4 tunnel address")
+    routes = ["0.0.0.0/0"] + (["::/0"] if v6 else [])
+    if not v6:
+        warnings.append("This VPN file has no IPv6 address, so IPv6 traffic (if your network "
+                        "has IPv6) uses your normal connection, not the VPN.")
+    extra = [r for r in cfg.allowed_ips if not netutil.is_default_route(r)]
+    if extra:
+        removed.append(f"partial routes {', '.join(extra)} (a VPN service carries everything)")
+    dns = [d for d in cfg.dns if netutil.is_ip(d)] if use_dns else []
+    if cfg.dns and not use_dns:
+        removed.append(f"DNS servers {', '.join(cfg.dns)} (you chose to keep your own DNS)")
+    if use_dns and not dns:
+        warnings.append("The file has no DNS servers, so your normal DNS stays in use "
+                        "(your DNS questions don't go through the VPN).")
+    if cfg.keepalive != KEEPALIVE:
+        removed.append(f"keepalive {cfg.keepalive or 'off'} -> {KEEPALIVE}")
+    safe = replace(cfg, addresses=v4 + v6, allowed_ips=routes, dns=dns, keepalive=KEEPALIVE)
+    return SafeResult(config=safe, warnings=warnings, removed=removed)
+
+
 def check_vpn_subnet_collisions(name: str, vpn_subnet: str | None,
                                 others: dict[str, str | None]) -> list[str]:
     """Warn when two sites use the same/overlapping VPN client subnet (problem #8)."""

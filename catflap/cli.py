@@ -294,6 +294,36 @@ def cmd_import(m: Manager, a, out: Out) -> int:
     return _report_created(res, out)
 
 
+def cmd_vpn_add(m: Manager, a, out: Out) -> int:
+    from .core import read_vpn_file
+    vf = read_vpn_file(a.file)
+    for k, v in vf.summary:
+        out.say(f"  {k}: {v}")
+    password = None
+    if vf.needs_login:
+        if a.password_stdin:
+            password = sys.stdin.readline().rstrip("\n")
+        elif os.environ.get("CATFLAP_VPN_PASSWORD"):
+            password = os.environ["CATFLAP_VPN_PASSWORD"]
+        elif vf.config.password:
+            password = vf.config.password
+        elif sys.stdin.isatty():
+            password = getpass.getpass("VPN password: ")
+    label = a.label or vf.provider or a.name or "VPN"
+    name = a.name or m.unique_profile_name(label)
+    res = m.import_vpn(a.file, name, label=label, color=a.color, username=a.username,
+                       password=password, use_vpn_dns=not a.own_dns, replace=a.replace,
+                       install=not a.no_install, vpn_file=vf)
+    p = res.profile
+    for msg in res.messages:
+        out.say(f"  - {msg}")
+    out.say(f"VPN service '{p.display}' ready ({p.name}, {p.tunnel}). Sites keep working "
+            f"alongside it. Turn it on with: catflap up {p.name}")
+    out.put("profile", p.to_dict())
+    out.put("messages", res.messages)
+    return EXIT_OK
+
+
 def _report_created(res, out: Out) -> int:
     p = res.profile
     for msg in res.messages:
@@ -323,13 +353,15 @@ def cmd_list(m: Manager, a, out: Out) -> int:
         out.say("No sites yet. Use 'catflap provision' or 'catflap import'.")
     by_gw: dict[str, list] = {}
     for p in profiles.values():
-        by_gw.setdefault(f"{p.gateway or 'imported'} ({p.vendor})", []).append(p)
+        group = ("VPN services" if p.is_vpn else f"{p.gateway or 'imported'} ({p.vendor})")
+        by_gw.setdefault(group, []).append(p)
     for gw, ps in sorted(by_gw.items()):
         out.say(gw)
         for p in ps:
             st = stat[p.name]
             state = "connected" if st and st.active else "disconnected"
-            out.say(f"  {p.name:<16} {state:<13} {p.ifname:<15} {', '.join(p.routes)}")
+            routes = f"all internet traffic ({p.tunnel})" if p.is_vpn else ", ".join(p.routes)
+            out.say(f"  {p.name:<16} {state:<13} {p.ifname:<15} {routes}")
     return EXIT_OK
 
 
@@ -534,17 +566,101 @@ def cmd_adguard(m: Manager, a, out: Out) -> int:
     return EXIT_OK
 
 
+def cmd_vpn_server(m: Manager, a, out: Out) -> int:
+    a.file = a.server if a.action == "add" else None
+    if a.action == "add":
+        if not a.file:
+            out.say("usage: catflap vpn-server NAME add FILE [--label L]")
+            return EXIT_USAGE
+        e = m.add_server(a.name, a.file, a.label)
+        out.say(f"Saved server {e['label']} ({e['host']}:{e['port']}) as {e['id']}.")
+    elif a.action == "use":
+        p = m.use_server(a.name, a.server)
+        out.say(f"{p.display} now uses {p.endpoint_host}:{p.endpoint_port}.")
+    elif a.action == "remove":
+        m.remove_server(a.name, a.server)
+        out.say(f"Removed {a.server}.")
+    elif a.action == "fastest":
+        m.set_pick_fastest(a.name, a.server != "off")
+        out.say("Pick the fastest server on connect: " + ("off" if a.server == "off" else "on"))
+    p = m.store.profile(a.name)
+    times = m.measure_servers(a.name) if a.action == "ping" else {}
+    for sv in p.servers:
+        ms = times.get(sv["id"], "")
+        ping = "" if ms == "" else ("  no answer" if ms is None else f"  {ms:.0f} ms")
+        mark = "*" if sv["id"] == p.server_id else " "
+        out.say(f"{mark} {sv['id']:<4} {sv['label']:<28} {sv['host']}:{sv['port']}{ping}")
+    if not p.servers:
+        out.say(f"Only the server in use ({p.endpoint_host}). Add more with "
+                f"'catflap vpn-server {a.name} add FILE'.")
+    out.put("servers", p.servers)
+    out.put("in_use", p.server_id)
+    out.put("pick_fastest", p.pick_fastest)
+    return EXIT_OK
+
+
+def cmd_device_add(m: Manager, a, out: Out) -> int:
+    from . import qr
+    text, msgs = m.provision_device(a.gateway, a.device, a.network, site=a.site,
+                                    server=a.server, endpoint=a.endpoint,
+                                    all_traffic=a.all_traffic, use_site_dns=not a.no_dns)
+    for msg in msgs:
+        out.say(msg)
+    if a.output:
+        fd = os.open(a.output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        out.say(f"Saved the config to {a.output} (it holds the device's private key).")
+    if not out.json and qr.available() and not a.no_qr:
+        out.say("Scan this with the WireGuard app (＋ → Scan from QR code):")
+        print(qr.terminal(text))
+    elif not a.output:
+        out.say(text)
+    out.put("config", text)
+    return EXIT_OK
+
+
+def cmd_cleanup(m: Manager, a, out: Out) -> int:
+    from . import installs
+    for line in installs.tidy_own_leftovers():
+        out.say(line[0].upper() + line[1:] + ".")
+    host = installs.host_runner()
+    if host is None:
+        out.say("The Flatpak sandbox can't see other installs; allow it once with: flatpak "
+                "override --user --talk-name=org.freedesktop.Flatpak " + installs.FLATPAK_ID)
+        return EXIT_ERR
+    found = installs.others(installs.find(host), installs.current_kind())
+    out.put("others", [i.__dict__ for i in found])
+    if not found:
+        out.say("No other CatFlap installs found.")
+        return EXIT_OK
+    out.say("Other CatFlap installs:")
+    for i in found:
+        out.say(f"  {i.label}" + ("  (needs your password)" if i.admin else ""))
+    if not a.yes:
+        out.say("Run 'catflap cleanup --yes' to remove them.")
+        return EXIT_OK
+    rc = EXIT_OK
+    for i in found:
+        ok, why = installs.remove(i, host)
+        out.say(f"{'Removed' if ok else 'Could not remove'} {i.label}" + ("" if ok else f": {why}"))
+        rc = rc if ok else EXIT_ERR
+    if a.runtimes:
+        ok, why = installs.remove_unused_runtimes(host)
+        out.say("Removed unused Flatpak runtimes." if ok else f"Unused runtimes: {why}")
+    return rc
+
+
 def cmd_diagnostics(m: Manager, a, out: Out) -> int:
     from . import diagnostics
-    st = {}
-    for n, p in m.store.profiles().items():
-        try:
-            st[n] = m.backend.status(p)
-        except Exception:  # noqa: BLE001
-            st[n] = None
-    text = diagnostics.collect(m, st)
-    out.say(text)
-    out.put("diagnostics", text)
+    text = diagnostics.collect(m)
+    if a.output:
+        with open(a.output, "w", encoding="utf-8") as f:
+            f.write(text)
+        out.say(f"Saved to {a.output}")
+    else:
+        out.say(text.rstrip())
+    out.put("report", text)
     return EXIT_OK
 
 
@@ -572,6 +688,36 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--no-install", action="store_true", help="only store the profile; don't create the OS connection")
         dns_opts(p)
 
+    p = sub.add_parser("cleanup", help="find (and with --yes remove) old or duplicate CatFlap "
+                       "installs, old update downloads and a stale start-at-login entry")
+    p.add_argument("-y", "--yes", action="store_true", help="remove the other installs found")
+    p.add_argument("--runtimes", action="store_true", help="also remove unused Flatpak runtimes")
+    p.set_defaults(fn=cmd_cleanup)
+    p = sub.add_parser("device-add", help="create a client for ANOTHER device (phone, tablet) "
+                       "and show its QR code")
+    p.add_argument("gateway")
+    p.add_argument("device", help="the device's name, e.g. \"Sam's phone\"")
+    p.add_argument("--site")
+    p.add_argument("--network", action="append", default=[], help="network to reach (repeat)")
+    p.add_argument("--all-traffic", action="store_true",
+                   help="send all of the device's internet through the site")
+    p.add_argument("--no-dns", action="store_true", help="don't set the site's DNS server")
+    p.add_argument("--server")
+    p.add_argument("--endpoint")
+    p.add_argument("-o", "--output", help="also save the .conf here (0600)")
+    p.add_argument("--no-qr", action="store_true", help="print the config text instead")
+    p.set_defaults(fn=cmd_device_add)
+    p = sub.add_parser("vpn-server", help="a VPN service's saved servers: list, ping, add, "
+                       "use, remove, fastest")
+    p.add_argument("name")
+    p.add_argument("action", nargs="?", default="list",
+                   choices=["list", "ping", "add", "use", "remove", "fastest"])
+    p.add_argument("server", nargs="?", help="server id (use/remove), FILE (add), on|off (fastest)")
+    p.add_argument("--label")
+    p.set_defaults(fn=cmd_vpn_server)
+    p = sub.add_parser("diagnostics", help="a report for asking for help (no keys or passwords)")
+    p.add_argument("-o", "--output", help="save to this file instead of printing")
+    p.set_defaults(fn=cmd_diagnostics)
     p = sub.add_parser("version", help="show version and how catflap was installed")
     p.set_defaults(fn=cmd_version)
     p = sub.add_parser("update", help="check for updates and update")
@@ -646,6 +792,21 @@ def build_parser() -> argparse.ArgumentParser:
     common_new(p)
     p.set_defaults(fn=cmd_import)
 
+    p = sub.add_parser("vpn-add", help="add a VPN service (Proton VPN, PIA, AirVPN, Mullvad...) "
+                                       "from its WireGuard .conf or OpenVPN .ovpn file")
+    p.add_argument("file")
+    p.add_argument("name", nargs="?", help="CLI name (default: from the provider's name)")
+    p.add_argument("--label", help="display name, e.g. 'Proton VPN'")
+    p.add_argument("--username", help="OpenVPN login (if the file asks for one)")
+    p.add_argument("--password-stdin", action="store_true",
+                   help="read the OpenVPN password from stdin (or set CATFLAP_VPN_PASSWORD)")
+    p.add_argument("--own-dns", action="store_true",
+                   help="keep your normal DNS (AdGuard Home, Pi-hole...) instead of the provider's")
+    p.add_argument("--color")
+    p.add_argument("--replace", action="store_true")
+    p.add_argument("--no-install", action="store_true", help="save it without creating the OS connection")
+    p.set_defaults(fn=cmd_vpn_add)
+
     p = sub.add_parser("list", help="list site profiles grouped by gateway")
     p.set_defaults(fn=cmd_list)
     p = sub.add_parser("show", help="show a profile")
@@ -718,8 +879,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--all", action="store_true", help="exclude: don't filter the app at all, "
                    "not only its HTTPS")
     p.set_defaults(fn=cmd_adguard)
-    p = sub.add_parser("diagnostics", help="print diagnostics for a bug report (secrets removed)")
-    p.set_defaults(fn=cmd_diagnostics)
     p = sub.add_parser("tray", help="start the tray app")
     p.add_argument("--minimized", action="store_true", help="start hidden in the tray")
     p.add_argument("--after-restart", action="store_true", help=argparse.SUPPRESS)
