@@ -1034,3 +1034,71 @@ def test_servers_dialog_and_card_link(qapp, manager, backend, tmp_path, monkeypa
     assert dlg.table.item(1, 3).text() == "● in use"
     dlg.fastest.setChecked(True)
     assert manager.store.profile("proton").pick_fastest
+
+
+def _status(method, installation=""):
+    from catflap import update
+    info = update.InstallInfo(method, "", True, installation=installation)
+    rel = update.ReleaseInfo("99.0", "https://x", {})
+    return update.UpdateStatus("3.6", info, rel, True)
+
+
+def test_auto_update_installs_silently_and_restarts(qapp, manager, monkeypatch):
+    from catflap import update
+    app = tray.TrayApp(qapp, manager)
+    app.timer.stop()
+    monkeypatch.setattr(tray, "run_bg", lambda fn, cb: cb(fn(), None))
+    monkeypatch.setattr(update, "apply_update",
+                        lambda st: update.UpdateResult(True, "ok", restart=True))
+    restarted = []
+    monkeypatch.setattr(app, "restart_app", lambda info=None: restarted.append(info))
+    monkeypatch.setattr(tray.QtCore.QTimer, "singleShot", staticmethod(lambda ms, fn: fn()))
+    app._update_checked(_status("pipx"), None, interactive=False)
+    assert restarted and app.settings["pending_update"] == "99.0"
+
+
+def test_auto_update_rpm_opens_window(qapp, manager, monkeypatch):
+    app = tray.TrayApp(qapp, manager)
+    app.timer.stop()
+    monkeypatch.setattr(tray, "run_bg", lambda fn, cb: cb(fn(), None))
+    opened = []
+    import catflap.ui_update as uu
+    monkeypatch.setattr(uu.UpdateDialog, "exec", lambda self: opened.append(1) or 0)
+    app._update_checked(_status("rpm"), None, interactive=False)
+    assert opened                                   # needs a password: the window opens
+
+
+def test_auto_update_off_respected(qapp, manager, monkeypatch):
+    from catflap import update
+    app = tray.TrayApp(qapp, manager)
+    app.timer.stop()
+    app.settings[update.AUTO_SETTING] = False
+    monkeypatch.setattr(tray, "run_bg", lambda fn, cb: cb(fn(), None))
+    monkeypatch.setattr(update, "apply_update", lambda st: (_ for _ in ()).throw(AssertionError))
+    import catflap.ui_update as uu
+    monkeypatch.setattr(uu.UpdateDialog, "exec", lambda self: 0)
+    app._update_checked(_status("pipx"), None, interactive=False)
+
+
+def test_cleanup_dialog_removes_ticked(qapp, manager, monkeypatch):
+    from catflap import installs
+    app = tray.TrayApp(qapp, manager)
+    app.timer.stop()
+    a = installs.Install("flatpak-system", "2.4", remove=["x"], admin=True)
+    b = installs.Install("pipx", "2.0", remove=["y"])
+    removed = []
+    monkeypatch.setattr(installs, "remove", lambda inst, run: removed.append(inst.kind) or (True, ""))
+    monkeypatch.setattr(tray, "run_blocking", lambda parent, text, fn: fn())
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *a, **k: None)
+    import catflap.ui_update as uu
+
+    def fake_exec(self):
+        self.boxes[1][0].setChecked(False)         # keep pipx
+        return 1
+    monkeypatch.setattr(uu.CleanupDialog, "exec", fake_exec)
+    app._installs_found(([], lambda c: None, [a, b], False), manual=False)
+    assert removed == ["flatpak-system"]
+    assert app.settings["installs_kept"] == ["pipx 2.0"]
+    # Next automatic look leaves the kept one alone.
+    monkeypatch.setattr(uu.CleanupDialog, "exec", lambda self: (_ for _ in ()).throw(AssertionError))
+    app._installs_found(([], lambda c: None, [b], False), manual=False)

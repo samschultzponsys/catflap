@@ -601,6 +601,37 @@ def cmd_device_add(m: Manager, a, out: Out) -> int:
     return EXIT_OK
 
 
+def cmd_cleanup(m: Manager, a, out: Out) -> int:
+    from . import installs
+    for line in installs.tidy_own_leftovers():
+        out.say(line[0].upper() + line[1:] + ".")
+    host = installs.host_runner()
+    if host is None:
+        out.say("The Flatpak sandbox can't see other installs; allow it once with: flatpak "
+                "override --user --talk-name=org.freedesktop.Flatpak " + installs.FLATPAK_ID)
+        return EXIT_ERR
+    found = installs.others(installs.find(host), installs.current_kind())
+    out.put("others", [i.__dict__ for i in found])
+    if not found:
+        out.say("No other CatFlap installs found.")
+        return EXIT_OK
+    out.say("Other CatFlap installs:")
+    for i in found:
+        out.say(f"  {i.label}" + ("  (needs your password)" if i.admin else ""))
+    if not a.yes:
+        out.say("Run 'catflap cleanup --yes' to remove them.")
+        return EXIT_OK
+    rc = EXIT_OK
+    for i in found:
+        ok, why = installs.remove(i, host)
+        out.say(f"{'Removed' if ok else 'Could not remove'} {i.label}" + ("" if ok else f": {why}"))
+        rc = rc if ok else EXIT_ERR
+    if a.runtimes:
+        ok, why = installs.remove_unused_runtimes(host)
+        out.say("Removed unused Flatpak runtimes." if ok else f"Unused runtimes: {why}")
+    return rc
+
+
 def cmd_diagnostics(m: Manager, a, out: Out) -> int:
     from . import diagnostics
     text = diagnostics.collect(m)
@@ -638,6 +669,11 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--no-install", action="store_true", help="only store the profile; don't create the OS connection")
         dns_opts(p)
 
+    p = sub.add_parser("cleanup", help="find (and with --yes remove) old or duplicate CatFlap "
+                       "installs, old update downloads and a stale start-at-login entry")
+    p.add_argument("-y", "--yes", action="store_true", help="remove the other installs found")
+    p.add_argument("--runtimes", action="store_true", help="also remove unused Flatpak runtimes")
+    p.set_defaults(fn=cmd_cleanup)
     p = sub.add_parser("device-add", help="create a client for ANOTHER device (phone, tablet) "
                        "and show its QR code")
     p.add_argument("gateway")

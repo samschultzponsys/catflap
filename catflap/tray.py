@@ -30,7 +30,7 @@ import sys
 import time
 from typing import Any
 
-from . import adguard, autostart, autovpn, checks, leaks, single, update
+from . import adguard, autostart, autovpn, checks, installs, leaks, single, update
 from .core import Manager
 from .drivers import DRIVERS
 from .model import Profile
@@ -160,6 +160,19 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
         self.a_updates.setCheckable(True)
         self.a_updates.setChecked(self.app.settings.get("update_check", True))
         self.a_updates.toggled.connect(lambda v: self.app.set_setting("update_check", v))
+        self.a_auto_install = sm.addAction("Install updates automatically")
+        self.a_auto_install.setCheckable(True)
+        self.a_auto_install.setChecked(self.app.settings.get(update.AUTO_SETTING, True))
+        self.a_auto_install.setToolTip(
+            "Windows, pip, pipx and the Flatpak (once allowed): updates install and CatFlap "
+            "restarts by itself. RPM and .deb need your password, so the update window opens.")
+        self.a_auto_install.toggled.connect(lambda v: self.app.set_setting(update.AUTO_SETTING, v))
+        self.a_cleanup = sm.addAction("Look for old or duplicate CatFlap installs")
+        self.a_cleanup.setCheckable(True)
+        self.a_cleanup.setChecked(self.app.settings.get(installs.SETTING, True))
+        self.a_cleanup.toggled.connect(lambda v: self.app.set_setting(installs.SETTING, v))
+        sm.addAction("Clean up old CatFlap installs now…",
+                     lambda: self.app.check_installs(manual=True))
         try:
             lists_sites = getattr(self.app.m.backend, "os_vpn_list", False)
         except Exception:  # noqa: BLE001 - no backend here: nothing to offer
@@ -541,6 +554,7 @@ class TrayApp(QtCore.QObject if QtCore else object):
         # Restart by ourselves when a newer CatFlap gets installed while we run
         # (from the update window, a terminal, Discover or dnf).
         self._restarting = False
+        self._auto_updating = False
         self._install_checking = False
         self._install_timer = QtCore.QTimer(self)
         self._install_timer.timeout.connect(self.check_installed_version)
@@ -1363,7 +1377,7 @@ class TrayApp(QtCore.QObject if QtCore else object):
         if self.settings.get("update_check", True) and not self._restarting:
             self.check_updates(interactive=False)
 
-    def _update_checked(self, st, err, interactive: bool) -> None:
+    def _update_checked(self, st, err, interactive: bool, auto_tried: bool = False) -> None:
         self.m.store.save()
         self.update_status = st
         self._build_menu()
@@ -1378,6 +1392,16 @@ class TrayApp(QtCore.QObject if QtCore else object):
             if interactive:
                 QtWidgets.QMessageBox.information(self.window, "CatFlap",
                                                   st.error or f"CatFlap {st.current} is up to date.")
+            return
+        if (not interactive and not auto_tried and self.settings.get(update.AUTO_SETTING, True)
+                and not self._auto_updating):
+            self._auto_updating = True
+            def silent() -> bool:
+                import subprocess
+                allowed = st.install.method == "flatpak" and update.host_commands_allowed(
+                    lambda c: subprocess.call(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+                return update.installs_silently(st.install, allowed)
+            run_bg(silent, lambda ok, e: self._auto_update(st, bool(ok) and not e))
             return
         if not interactive:
             # The first time a version is seen, open the update window so it can't be
@@ -1398,6 +1422,118 @@ class TrayApp(QtCore.QObject if QtCore else object):
             return
         if dlg.restart_requested:
             self.restart_app(st.install)
+
+    # -- automatic updates (setting, on by default)
+    AUTO_UPDATE_WAIT_MS = 60_000
+
+    def _auto_update(self, st, silent: bool) -> None:
+        """Install ``st`` with no click where the platform allows it; otherwise fall back
+        to the update window (RPM, .deb and system Flatpaks ask for a password)."""
+        if not silent:
+            self._auto_updating = False
+            self._update_checked(st, None, interactive=False, auto_tried=True)
+            return
+        if self.paused or self.busy:
+            # A dialog is open or something is connecting: try again in a minute.
+            QtCore.QTimer.singleShot(self.AUTO_UPDATE_WAIT_MS, lambda: self._auto_update(st, True))
+            return
+        self.tray.showMessage("CatFlap", f"Installing CatFlap {st.latest.version}… Connected "
+                              "sites stay connected.", QtWidgets.QSystemTrayIcon.Information, 4000)
+        run_bg(lambda: update.apply_update(st), lambda r, e: self._auto_updated(st, r, e))
+
+    def _auto_updated(self, st, res, err) -> None:
+        self._auto_updating = False
+        if err or res is None or not res.done:
+            # Didn't work by itself: show the window with what's left to do.
+            self._update_checked(st, None, interactive=False, auto_tried=True)
+            return
+        self.settings["pending_update"] = st.latest.version
+        self.m.store.save()
+        if res.quit_app:
+            self.quit()                       # the Windows installer reopens CatFlap
+        elif res.restart:
+            QtCore.QTimer.singleShot(1500, lambda: self.restart_app(st.install))
+
+    # -- old or duplicate installs (setting, on by default)
+    def check_installs(self, manual: bool = False) -> None:
+        if not manual and (not self.settings.get(installs.SETTING, True)
+                           or self.settings.get("installs_scanned_version") == __version__):
+            return
+        self.settings["installs_scanned_version"] = __version__
+        self.m.store.save()
+
+        def work():
+            done = installs.tidy_own_leftovers()
+            host = installs.host_runner()
+            if host is None:
+                return done, None, [], False
+            found = installs.others(installs.find(host), installs.current_kind())
+            has_flatpak = installs.in_flatpak() or installs.tools_present("flatpak")
+            return done, host, found, has_flatpak
+        if manual:
+            try:
+                res = run_blocking(self.window, "Looking for other CatFlap installs…", work)
+            except Exception as e:  # noqa: BLE001
+                QtWidgets.QMessageBox.warning(self.window, "CatFlap", friendly_error(e))
+                return
+            self._installs_found(res, manual)
+        else:
+            run_bg(work, lambda r, e: None if e or r is None else self._installs_found(r, manual))
+
+    def _installs_found(self, res, manual: bool) -> None:
+        from .ui_update import CleanupDialog
+        done, host, found, has_flatpak = res
+        kept = set(self.settings.get("installs_kept") or [])
+        if not manual:
+            found = [i for i in found if f"{i.kind} {i.version}" not in kept]
+        if host is None:
+            if manual:
+                QtWidgets.QMessageBox.information(
+                    self.window, "CatFlap", "The Flatpak sandbox can't look at other installs "
+                    "until it may run commands on your computer. Allow it once with:\n\n"
+                    f"flatpak override --user --talk-name=org.freedesktop.Flatpak "
+                    f"{update.FLATPAK_ID}\n\nthen restart CatFlap."
+                    + ("\n\nDone anyway: " + "; ".join(done) + "." if done else ""))
+            return
+        if not found:
+            if manual:
+                QtWidgets.QMessageBox.information(
+                    self.window, "CatFlap", "No other CatFlap installs found."
+                    + (" Also " + "; ".join(done) + "." if done else ""))
+            return
+        dlg = CleanupDialog(found, has_flatpak, self.settings, self.window)
+        ok = self.run_dialog(dlg)
+        self.settings[installs.SETTING] = dlg.keep_looking.isChecked()
+        self.a_cleanup_sync()
+        if not ok:
+            self.settings["installs_kept"] = sorted(kept | {f"{i.kind} {i.version}" for i in found})
+            self.m.store.save()
+            return
+        self.settings["installs_kept"] = sorted(kept | {f"{i.kind} {i.version}" for i in dlg.unticked()})
+        self.m.store.save()
+        results, errors = [], []
+        for inst in dlg.chosen():
+            ok_, why = run_blocking(self.window, f"Removing {inst.label}…",
+                                    lambda inst=inst: installs.remove(inst, host))
+            (results if ok_ else errors).append(inst.label + ("" if ok_ else f": {why}"))
+        if dlg.runtimes.isVisible() and dlg.runtimes.isChecked():
+            ok_, why = run_blocking(self.window, "Removing unused Flatpak runtimes…",
+                                    lambda: installs.remove_unused_runtimes(host))
+            if ok_:
+                results.append("unused Flatpak runtimes")
+            else:
+                errors.append(f"unused runtimes: {why}")
+        text = ("Removed: " + ", ".join(results) + ".") if results else ""
+        if errors:
+            text += ("\n\n" if text else "") + "Couldn't remove:\n" + "\n".join(errors)
+        QtWidgets.QMessageBox.information(self.window, "CatFlap", text or "Nothing removed.")
+
+    def a_cleanup_sync(self) -> None:
+        a = getattr(self.window, "a_cleanup", None)
+        if a is not None:
+            a.blockSignals(True)
+            a.setChecked(self.settings.get(installs.SETTING, True))
+            a.blockSignals(False)
 
     def check_conflicting_apps(self, manual: bool = False, found=None) -> None:
         """Look for other VPN software and list it with uninstall / don't-warn checkboxes.
@@ -1659,6 +1795,7 @@ def main(argv: list[str] | None = None) -> int:
     app.tray.show()
     QtCore.QTimer.singleShot(500, app.show_after_restart)
     QtCore.QTimer.singleShot(2500, app.check_conflicting_apps)
+    QtCore.QTimer.singleShot(6000, app.check_installs)
     if not app.settings.get("first_run_done"):
         QtCore.QTimer.singleShot(0, app.first_run)
     elif "--minimized" not in argv:

@@ -3,6 +3,21 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 3.7
+
+- **Updates install by themselves** (Settings → *Install updates automatically*, on by
+  default): on Windows, with pip/pipx, and with the Flatpak once it's allowed to run host
+  commands, CatFlap installs the new version and restarts into it. RPM, .deb and system-wide
+  Flatpaks need your password, so the update window opens with one button.
+- **Fixed: Flatpak updates could leave two CatFlaps.** The updater always installed into the
+  user installation, even when CatFlap was installed system-wide. It now updates the
+  installation it runs from.
+- **Old or duplicate installs are cleaned up** (Settings → *Look for old or duplicate
+  CatFlap installs*, on by default; *Clean up old CatFlap installs now…* any time;
+  `catflap cleanup`). CatFlap lists other copies (a second Flatpak, RPM, .deb, pip, pipx)
+  with checkboxes, offers to remove unused Flatpak runtimes, deletes its old update
+  downloads, and fixes a start-at-login entry that starts the wrong copy.
+
 ## 3.6
 
 - **Add a phone or tablet with a QR code** (File → *Add a phone or tablet (QR code)…*, UniFi).

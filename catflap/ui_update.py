@@ -210,3 +210,49 @@ def after_restart_message(settings: dict) -> tuple[str, str] | None:
     if last and is_newer(__version__, last):
         return ("CatFlap updated", f"CatFlap was updated from {last} to {__version__}.")
     return None
+
+
+class CleanupDialog(_Dialog):
+    """Other CatFlap installs on this computer, with a checkbox each (all ticked)."""
+
+    def __init__(self, found: list, flatpak_tools: bool, settings: dict, parent=None):
+        super().__init__(parent)
+        from . import installs
+        self.setWindowTitle("Old or duplicate CatFlap installs")
+        self.resize(600, 0)
+        lay = QtWidgets.QVBoxLayout(self)
+        intro = QtWidgets.QLabel(
+            f"<h3 style='margin:0'>Other copies of CatFlap are installed</h3>You're running "
+            f"CatFlap {__version__}. The copies below are extra: they add more CatFlap entries "
+            "to your app menu and an old one may start instead of this one. Ticked ones are "
+            "removed (your sites, VPN services and settings are shared, so nothing is lost).")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        self.boxes = []
+        for inst in found:
+            cb = QtWidgets.QCheckBox(inst.label + ("  (asks for your password)" if inst.admin else ""))
+            cb.setChecked(True)
+            cb.setProperty("inst", inst)
+            self.boxes.append((cb, inst))
+            lay.addWidget(cb)
+        self.runtimes = QtWidgets.QCheckBox("Also remove unused Flatpak runtimes (old versions "
+                                            "left behind by updates; no app uses them)")
+        self.runtimes.setChecked(True)
+        self.runtimes.setVisible(flatpak_tools)
+        lay.addWidget(self.runtimes)
+        self.keep_looking = QtWidgets.QCheckBox("Look for old or duplicate installs after each update")
+        self.keep_looking.setChecked(settings.get(installs.SETTING, True))
+        lay.addWidget(self.keep_looking)
+        bb = QtWidgets.QDialogButtonBox()
+        bb.addButton("Keep them", QtWidgets.QDialogButtonBox.RejectRole)
+        go = bb.addButton("Remove ticked", QtWidgets.QDialogButtonBox.AcceptRole)
+        go.setDefault(True)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def chosen(self) -> list:
+        return [inst for cb, inst in self.boxes if cb.isChecked()]
+
+    def unticked(self) -> list:
+        return [inst for cb, inst in self.boxes if not cb.isChecked()]

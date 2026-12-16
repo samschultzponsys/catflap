@@ -953,6 +953,7 @@ Exit codes: `0` ok, `1` error, `2` usage, `3` checks failed.
 |---|---|
 | `catflap version` | Version and install method |
 | `catflap update [--check] [-y]` | Check for a new release; update automatically or show how |
+| `catflap cleanup [--yes] [--runtimes]` | List (and remove) old or duplicate CatFlap installs; also deletes old update downloads and fixes a stale start-at-login entry |
 | `catflap gateway add NAME --vendor {unifi,omada,alta,generic} [--cloud [--console C]] [--url URL] [--tofu \| --fingerprint FP \| --ca-file F \| --insecure] [--api-key-stdin] [--username U] [--password-stdin] [--legacy-controller]` | Add or update a gateway |
 | `catflap gateway consoles` | List the UniFi consoles on a unifi.ui.com account |
 | `catflap gateway list` | List gateways |
@@ -1035,10 +1036,17 @@ ever sees the public key.
 - Versions are **`MAJOR.MINOR`**. The minor number runs 0–9 and then rolls over:
   `1.1 → 1.2 → … → 1.9 → 2.0`. Every release is tagged `vMAJOR.MINOR`.
 - CatFlap checks GitHub for a newer release every time it starts and every 6 hours while
-  it runs; you can turn this off in the tray settings. The first time it finds a new
-  version it opens the update window; after that it reminds you with a notification and
-  the tray menu's **Update to X…** item.
-  `catflap update --check` checks on demand.
+  it runs (**Settings → Check for updates automatically**).
+- **Settings → Install updates automatically** (on by default) installs a new version by
+  itself and restarts CatFlap into it, with a short notification; connected sites stay
+  connected. That works with no click on **Windows**, with **pip / pipx**, and with the
+  **Flatpak** once you've allowed it to run commands on your computer (below). An **RPM**,
+  **.deb** or **system-wide Flatpak** needs your administrator password, so for those the
+  update window opens instead: one click and your password. If something is connecting or
+  a window is open, it waits a minute. Turn the setting off to always get the update
+  window first. If an automatic install fails, the update window opens with what's left
+  to do.
+  `catflap update --check` checks on demand; `catflap update -y` installs.
 - CatFlap **detects how it was installed** and updates accordingly. The method is
   shown by `catflap version` and in **Help → About**:
 
@@ -1046,7 +1054,7 @@ ever sees the public key.
 |---|---|---|
 | RPM | `pkexec dnf install <release rpm>` | `sudo dnf install <release rpm URL>` |
 | .deb (none published yet) | `pkexec apt-get install ./<deb>` | `sudo apt install ./catflap_<v>_all.deb` |
-| Flatpak | downloads the new bundle to `~/Downloads`; installs it too if you allowed it (below) | `flatpak install --user -y ~/Downloads/catflap-<v>.flatpak` |
+| Flatpak | downloads the new bundle to `~/Downloads`; installs it too if you allowed it (below), into the **same installation** (user or system) the running copy came from | `flatpak install --user -y ~/Downloads/catflap-<v>.flatpak` (`--system` for a system-wide install) |
 | pipx | `pipx install --force <wheel>` | same |
 | pip | `pip install --upgrade <wheel>` | same |
 | Windows installer | downloads and runs the installer | download from the release page |
@@ -1090,6 +1098,32 @@ on the host, so it's off by default):
 ```bash
 flatpak override --user --talk-name=org.freedesktop.Flatpak io.github.samschultzponsys.CatFlap
 ```
+
+### Old or duplicate installs
+
+Over time a computer can end up with more than one CatFlap: a Flatpak in both the user and
+the system installation (older versions of the updater always installed for the user,
+even when CatFlap came system-wide), or a Flatpak next to an RPM, pip or pipx copy. Each
+adds a CatFlap entry to the app menu, and an old one may start instead of the new one.
+
+With **Settings → Look for old or duplicate CatFlap installs** on (the default), CatFlap
+looks once at its first start and after every update, and **Settings → Clean up old CatFlap
+installs now…** looks any time. Then:
+
+- **Without asking**, it deletes update files it downloaded earlier (old
+  `catflap-<v>.flatpak` / `.rpm` / `-setup.exe` files in Downloads and temporary folders)
+  and, if *Start CatFlap when I log in* is on but the login entry starts a different or
+  missing copy, points it back at this one.
+- **It asks** before removing anything else: a list of the other copies it found, each
+  with a ticked checkbox (the copy you're running is never listed), plus, for Flatpak
+  users, *Also remove unused Flatpak runtimes* (old runtime versions no app uses any more).
+  Copies you untick aren't offered again automatically. Removing a system-wide Flatpak, an
+  RPM or a .deb asks for your password. Your sites, VPN services and settings are shared
+  by every copy, so nothing is lost.
+
+The Flatpak needs the same one-time permission as for automatic updates to see other
+installs. Command line: `catflap cleanup` lists them, `catflap cleanup --yes [--runtimes]`
+removes them.
 
 Maintainers: `scripts/bump_version.py` moves to the next version (with rollover)
 in every file. Then add a `CHANGELOG.md` entry and push to `main`: the release

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -49,6 +50,79 @@ class InstallInfo:
     method: str
     detail: str = ""
     automatic: bool = False
+    installation: str = ""           # Flatpak: "user" or "system"
+
+
+AUTO_SETTING = "auto_install_updates"     # install updates by themselves (on by default)
+
+
+def flatpak_installation(info_file: str = "/.flatpak-info") -> str:
+    """Which Flatpak installation this copy runs from: "system" (/var/lib/flatpak) or
+    "user" (~/.local/share/flatpak). Updates must go to the same one, or the computer
+    ends up with two CatFlaps (an old system one and a new user one)."""
+    try:
+        text = Path(info_file).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "user"
+    for line in text.splitlines():
+        if line.startswith("app-path="):
+            path = line.split("=", 1)[1]
+            return "user" if "/.local/share/flatpak/" in path else "system"
+    return "user"
+
+
+def _flatpak_flag(info: InstallInfo) -> str:
+    return "--system" if info.installation == "system" else "--user"
+
+
+def installs_silently(info: InstallInfo, host_allowed: bool = False) -> bool:
+    """Can an update be installed with no click and no password?
+    Windows (per-user installer), pip and pipx: yes. Flatpak: in the user installation,
+    once the sandbox may run host commands. RPM, .deb and system Flatpaks ask for the
+    administrator password, so they need you there."""
+    if info.method in ("windows", "pip", "pipx"):
+        return True
+    if info.method == "flatpak":
+        return host_allowed and info.installation != "system"
+    return False
+
+
+_OWN_FILE = re.compile(r"^catflap-(\d+\.\d+)(?:-1\.noarch\.rpm|\.flatpak|-setup\.exe|-py3-none-any\.whl|_all\.deb)$")
+
+
+def old_downloads(current: str, dirs: list[Path] | None = None) -> list[Path]:
+    """Update files CatFlap downloaded earlier (in Downloads, or temporary folders) for
+    this version or older: no longer needed."""
+    dirs = dirs if dirs is not None else [downloads_dir(create=False),
+                                          Path(tempfile.gettempdir())]
+    out: list[Path] = []
+    for d in dirs:
+        try:
+            entries = list(d.iterdir())
+        except OSError:
+            continue
+        for f in entries:
+            if f.is_dir() and f.name.startswith("catflap-update-"):
+                out += [g for g in f.iterdir() if _OWN_FILE.match(g.name)
+                        and not _v.is_newer(_OWN_FILE.match(g.name).group(1), current)]
+                continue
+            m = _OWN_FILE.match(f.name)
+            if m and f.is_file() and not _v.is_newer(m.group(1), current):
+                out.append(f)
+    return sorted(out)
+
+
+def remove_old_downloads(current: str, dirs: list[Path] | None = None) -> list[Path]:
+    gone = []
+    for f in old_downloads(current, dirs):
+        try:
+            f.unlink()
+            gone.append(f)
+            if f.parent.name.startswith("catflap-update-") and not any(f.parent.iterdir()):
+                f.parent.rmdir()
+        except OSError:
+            pass
+    return gone
 
 
 @dataclass
@@ -88,7 +162,8 @@ def detect_install(env: dict[str, str] | None = None) -> InstallInfo:
     if forced:
         return InstallInfo(forced, "set by CATFLAP_INSTALL_METHOD", forced not in ("source", "flatpak"))
     if env.get("FLATPAK_ID") or Path("/.flatpak-info").exists():
-        return InstallInfo("flatpak", env.get("FLATPAK_ID", FLATPAK_ID), automatic=True)
+        return InstallInfo("flatpak", env.get("FLATPAK_ID", FLATPAK_ID), automatic=True,
+                           installation=flatpak_installation())
     if sys.platform == "win32":
         if getattr(sys, "frozen", False):
             return InstallInfo("windows", sys.executable, automatic=True)
@@ -134,10 +209,10 @@ def instructions(info: InstallInfo, rel: ReleaseInfo) -> list[str]:
         url = _asset(rel, ".flatpak")
         if not url:
             return [f"Download catflap-{v}.flatpak from {rel.url}",
-                    f"flatpak install --user -y ~/Downloads/catflap-{v}.flatpak"]
+                    f"flatpak install {_flatpak_flag(info)} -y ~/Downloads/catflap-{v}.flatpak"]
         name = url.rsplit("/", 1)[-1]
         return [f"curl -L -o ~/Downloads/{name} {url}",
-                f"flatpak install --user -y ~/Downloads/{name}"]
+                f"flatpak install {_flatpak_flag(info)} -y ~/Downloads/{name}"]
     if m == "rpm":
         url = _asset(rel, ".noarch.rpm") or rel.url
         return [f"sudo dnf install {url}"]
@@ -209,9 +284,10 @@ class UpdateResult:
         return iter((self.done, self.message))
 
 
-def downloads_dir() -> Path:
+def downloads_dir(create: bool = True) -> Path:
     d = Path(os.environ.get("XDG_DOWNLOAD_DIR", Path.home() / "Downloads"))
-    d.mkdir(parents=True, exist_ok=True)
+    if create:
+        d.mkdir(parents=True, exist_ok=True)
     return d
 
 
@@ -222,7 +298,7 @@ def flatpak_commands(st: UpdateStatus, bundle: Path | None = None) -> list[str]:
     name = f"catflap-{rel.version}.flatpak" if rel else "catflap.flatpak"
     path = str(bundle) if bundle else f"~/Downloads/{name}"
     cmds = [] if bundle else [f"curl -L -o {path} {url or rel.url}"]
-    return cmds + [f"flatpak install --user -y {path}"]
+    return cmds + [f"flatpak install {_flatpak_flag(st.install)} -y {path}"]
 
 
 AFTER_RESTART = "--after-restart"   # tells the new copy to wait for the old one to quit
@@ -303,7 +379,8 @@ def apply_update(st: UpdateStatus, run: Callable[[list[str]], int] | None = None
             return UpdateResult(False, f"Downloaded catflap {rel.version} to {bundle}. Install it "
                                 "with the command below, then restart catflap.",
                                 restart=True, downloaded=bundle, commands=cmds)
-        rc = run(["flatpak-spawn", "--host", "flatpak", "install", "--user", "-y", str(bundle)])
+        rc = run(["flatpak-spawn", "--host", "flatpak", "install", _flatpak_flag(st.install),
+                  "-y", "--noninteractive", str(bundle)])
         if rc != 0:
             return UpdateResult(False, f"Installing the update failed (exit {rc}). Run it yourself:",
                                 downloaded=bundle, commands=cmds)
