@@ -43,7 +43,8 @@ def test_cli_device_add_saves_private_file(manager, tmp_path, capsys):
     assert cli.main(["device-add", "home-gw", "Phone", "--network", "LAN", "-o", str(out),
                      "--no-qr"], manager=manager) == 0
     assert out.read_text().startswith("[Interface]")
-    assert oct(os.stat(out).st_mode & 0o777) == "0o600"
+    if os.name != "nt":                                   # Windows has no Unix modes
+        assert oct(os.stat(out).st_mode & 0o777) == "0o600"
 
 
 def test_add_device_dialog(manager, monkeypatch):

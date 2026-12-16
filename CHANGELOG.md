@@ -3,6 +3,13 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 3.8
+
+- First release with everything from 3.2 to 3.7: those versions' builds stopped at test
+  failures on the build machines (a diagnostics crash when a command printed nothing, and
+  two Windows-only test problems), so they were never published.
+- Fixed: *Copy diagnostics* could fail when a system command gave no output.
+
 ## 3.7
 
 - **Updates install by themselves** (Settings → *Install updates automatically*, on by

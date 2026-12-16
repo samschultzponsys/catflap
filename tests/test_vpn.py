@@ -557,3 +557,10 @@ def test_cli_vpn_server_and_diagnostics(manager, tmp_path, capsys):
     assert manager.store.profile("proton").pick_fastest
     assert cli.main(["diagnostics"], manager=manager) == 0
     assert "CatFlap" in capsys.readouterr().out
+
+
+def test_diagnostics_survive_a_runner_that_returns_nothing(manager, monkeypatch):
+    import shutil
+    monkeypatch.setattr(shutil, "which", lambda t: "/usr/bin/" + t)   # as if ip etc. exist
+    text = diagnostics.collect(manager)
+    assert "(no output)" in text

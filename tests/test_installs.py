@@ -103,6 +103,11 @@ def test_old_downloads(tmp_path):
 
 
 def test_fix_autostart_points_at_this_copy(tmp_path, monkeypatch):
+    import sys
+
+    import pytest
+    if sys.platform == "win32":
+        pytest.skip("Windows start-at-login is a registry value")
     from catflap import autostart
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.delenv("FLATPAK_ID", raising=False)

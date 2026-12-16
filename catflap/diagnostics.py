@@ -34,8 +34,10 @@ def _cmd(run: Callable, argv: list[str]) -> str:
         r = run(argv)
     except Exception as e:  # noqa: BLE001 - a report, not a failure
         return f"(failed: {e})"
-    text = (r.stdout or "") + (r.stderr or "")
-    return text.strip() or f"(no output, exit {r.returncode})"
+    if r is None:
+        return "(no output)"
+    text = (getattr(r, "stdout", "") or "") + (getattr(r, "stderr", "") or "")
+    return text.strip() or f"(no output, exit {getattr(r, 'returncode', '?')})"
 
 
 def collect(m: Any, errors: dict[str, str] | None = None, adguard_text: str = "",
