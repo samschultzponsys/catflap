@@ -34,6 +34,8 @@ import fnmatch
 import json
 import os
 import re
+import sys
+import time
 from dataclasses import dataclass
 from typing import Callable
 
@@ -50,6 +52,11 @@ RECOMMENDED_FILTERS = (
     ("AdGuard Quick Fixes filter", "AdGuard's fast fixes for ad-blocking breakage, YouTube included"),
 )
 USEFUL_ADS = "AdGuard Useful Ads filter"         # unblocks search ads and self-promotion
+# AdGuard's own filter ids (stable across versions and languages). Used when a title in
+# the catalogue reads differently, and to add filters by id, which adguard-cli prefers.
+FILTER_IDS = {"AdGuard Base filter": "2", "AdGuard Tracking Protection filter": "3",
+              "AdGuard URL Tracking filter": "17", "AdGuard Quick Fixes filter": "24",
+              USEFUL_ADS: "10"}
 EXTRA = "AdGuard Extra"
 DNS_FILTER = "AdGuard DNS filter"
 
@@ -130,14 +137,52 @@ def parse_list(text: str) -> list[Listed]:
     return out
 
 
+def _norm(title: str) -> str:
+    t = re.sub(r"\s+", " ", title.lower()).strip()
+    return re.sub(r" (filter|list)$", "", t)
+
+
 def find(rows: list[Listed], title: str) -> Listed | None:
-    t = title.lower()
-    return next((r for r in rows if r.title.lower() == t), None)
+    """The row for ``title``: by its id when AdGuard's id for it is known, else by name
+    (ignoring case, spacing and a trailing "filter")."""
+    fid = FILTER_IDS.get(title)
+    if fid:
+        hit = next((r for r in rows if r.id == fid), None)
+        if hit:
+            return hit
+    t = _norm(title)
+    return next((r for r in rows if _norm(r.title) == t), None)
 
 
 def _list(ag: AdGuard, *args: str) -> list[Listed]:
     r = ag.run(*args, timeout=60)
-    return parse_list(r.out) if r.rc == 0 else []
+    rows = parse_list(r.out) if r.rc == 0 else []
+    if not rows:     # into CatFlap's log, so Copy diagnostics shows what AdGuard said
+        print(f"catflap: adguard-cli {' '.join(args)} gave no rows (exit {r.rc}): "
+              f"{clean(r.text)[:600]!r}", file=sys.stderr)
+    return rows
+
+
+def wait_on(ag: AdGuard, seconds: float = 15, sleep=time.sleep) -> adguard.CliStatus:
+    """AdGuard's status once it's running, or after ``seconds`` if it doesn't come up."""
+    end = time.monotonic() + seconds
+    while True:
+        st = ag.status()
+        if st.state == adguard.ON or time.monotonic() >= end:
+            return st
+        sleep(1)
+
+
+def not_running(ag: AdGuard, st: adguard.CliStatus) -> str:
+    """AdGuard didn't come (back) up: start it in a terminal, where its reason (or a
+    password prompt) is visible, and say so."""
+    said = clean(st.text).strip()
+    print(f"catflap: AdGuard isn't running after a fix: {said[:600]!r}", file=sys.stderr)
+    head = "AdGuard didn't stay on" + (f" (it says: “{said[:200]}”)" if said else "") + ". "
+    if adguard.open_terminal(ag.host, ag.argv("start"), "AdGuard: start"):
+        return (head + "A terminal opened running 'adguard-cli start' so you can see why, or "
+                "type your password if it asks. When it's running, click Check again.")
+    return head + "Run 'adguard-cli start' in a terminal to see why."
 
 
 # ============================================================ browsers
@@ -342,7 +387,8 @@ def apply(ag: AdGuard, check: adguard.Check, restart: bool = True) -> str:
     f, t = check.fix, check.target
     if f == "start":
         ag.start()
-        return "AdGuard is on."
+        st = wait_on(ag)
+        return "AdGuard is on." if st.state == adguard.ON else not_running(ag, st)
     if f == "config":
         _set(ag, t)
         msg = f"Set {t.replace('=', ' to ')}."
@@ -352,13 +398,16 @@ def apply(ag: AdGuard, check: adguard.Check, restart: bool = True) -> str:
         add, enable = [], []
         for title in t.split("|"):
             r = find(installed, title) or find(rows, title)
-            if r is None or not r.id:
+            fid = (r.id if r and r.id else "") or FILTER_IDS.get(title, "")
+            if not fid:
                 raise AdGuardError(f"AdGuard doesn't offer '{title}' (adguard-cli filters list --all).")
-            (enable if find(installed, title) else add).append(r.id)
-        if add:
-            ag._act("filters", "add", *add, timeout=300)
-        if enable:
-            ag._act("filters", "enable", *enable, timeout=120)
+            (enable if find(installed, title) else add).append(fid)
+        for verb, ids in (("add", add), ("enable", enable)):
+            if ids:
+                try:
+                    ag._act("filters", verb, *ids, timeout=300)
+                except AdGuardError as e:
+                    raise AdGuardError(f"adguard-cli filters {verb} {' '.join(ids)} failed: {e}") from e
         msg = "Turned on: " + ", ".join(t.split("|")) + "."
     elif f == "filter_off":
         r = find(_list(ag, "filters", "list"), t)
@@ -412,5 +461,9 @@ def apply_all(ag: AdGuard, rep: Report) -> list[str]:
                 out.append(f"{c.title}: couldn't fix ({e})")
     if out and ag.status().state == adguard.ON:
         ag.restart()
-        out.append("AdGuard restarted to use the changes. Restart your browsers too.")
+        st = wait_on(ag)
+        if st.state == adguard.ON:
+            out.append("AdGuard restarted to use the changes. Restart your browsers too.")
+        else:
+            out.append(not_running(ag, st))
     return out

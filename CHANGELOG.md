@@ -3,6 +3,18 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 4.1
+
+- **"Why am I still seeing ads?": Fix all now turns on every filter list.** It looked the
+  missing lists up by their exact names in AdGuard's catalogue and stopped with "AdGuard
+  doesn't offer 'AdGuard URL Tracking filter'" when the names read differently. It now uses
+  AdGuard's filter ids (URL Tracking 17, Quick Fixes 24…), which don't change.
+- **Fixed: AdGuard could be left off after Fix all.** CatFlap restarted AdGuard to apply the
+  changes but didn't check it came back. Now it waits for AdGuard to be running; if it
+  isn't, CatFlap says what AdGuard reported and opens a terminal running
+  `adguard-cli start`, so you can see why (or type your password if it asks). AdGuard's
+  answers are also written to CatFlap's log, so *Copy diagnostics* includes them.
+
 ## 4.0
 
 - **A .deb package** for Debian and Ubuntu (`catflap-X.Y_all.deb`, for releases that

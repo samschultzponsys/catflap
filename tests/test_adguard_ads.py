@@ -215,3 +215,50 @@ def test_stopped_adguard_offers_to_start(setup):
     ag.state = adguard.OFF
     c = by_key(adguard_ads.blocking_report(ag, ps=ps))["adguard"][0]
     assert c.result == BAD and c.fix == "start"
+
+
+def test_filters_found_by_id_when_titles_differ(setup):
+    """The catalogue's names can differ from AdGuard's usual ones; its ids don't."""
+    ag, _ = setup
+    for r in ag.filters.values():
+        r.title = r.title.replace("AdGuard ", "").upper()        # e.g. "URL TRACKING FILTER"
+    rep = adguard_ads.blocking_report(ag, ps=ps)
+    c = by_key(rep)["filters"][0]
+    assert c.result == BAD and "URL Tracking" in c.detail and "Base" not in c.detail
+    adguard_ads.apply(ag, c, restart=False)
+    assert {"17", "24"} <= ag.installed and ag.filters["24"].enabled
+
+
+def test_filters_added_by_id_when_the_catalogue_cant_be_read(setup, monkeypatch):
+    ag, _ = setup
+    real = ag.run
+
+    def run(*args, timeout=30):
+        if args[:3] == ("filters", "list", "--all"):
+            return adguard.Result(1, "", "something went wrong")
+        return real(*args, timeout=timeout)
+    monkeypatch.setattr(ag, "run", run)
+    c = by_key(adguard_ads.blocking_report(ag, ps=ps))["filters"][0]
+    adguard_ads.apply(ag, c, restart=False)
+    assert ("filters", "add", "17", "24") in ag.calls
+
+
+def test_adguard_not_coming_back_is_reported_and_started_in_a_terminal(setup, monkeypatch):
+    ag, _ = setup
+    opened = []
+    monkeypatch.setattr(adguard, "open_terminal", lambda host, argv, title="": opened.append(argv) or True)
+    monkeypatch.setattr(adguard_ads, "wait_on", lambda ag, seconds=15, sleep=None: adguard.CliStatus(
+        adguard.OFF, "The AdGuard proxy server is not running"))
+    rep = adguard_ads.blocking_report(ag, ps=ps)
+    lines = adguard_ads.apply_all(ag, rep)
+    assert "didn't stay on" in lines[-1] and "not running" in lines[-1]
+    assert opened and opened[0][-1] == "start"
+
+
+def test_wait_on_waits_for_it_to_come_up(setup):
+    ag, _ = setup
+    states = [adguard.OFF, adguard.OFF, adguard.ON]
+    ag.status = lambda: adguard.CliStatus(states.pop(0) if len(states) > 1 else states[0])
+    slept = []
+    assert adguard_ads.wait_on(ag, 30, sleep=slept.append).state == adguard.ON
+    assert len(slept) == 2
