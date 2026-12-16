@@ -3,7 +3,7 @@
 # nothing is built. GitHub creates the vX.Y tag on the released commit.
 #
 # Every asset carries the version in its name: catflap-X.Y.tar.gz,
-# catflap-X.Y-py3-none-any.whl, catflap-X.Y-1.noarch.rpm, catflap-X.Y.flatpak,
+# catflap-X.Y-py3-none-any.whl, catflap-X.Y-1.noarch.rpm, catflap-X.Y_all.deb, catflap-X.Y.flatpak,
 # catflap-X.Y-setup.exe (Windows). WireGuard is never bundled: the Windows
 # installer/app download it from wireguard.com on the user's PC.
 # All releases and assets are kept: release files don't count against Actions
@@ -113,11 +113,46 @@ jobs:
           path: rpm/noarch/*.rpm
           retention-days: 1
 
+  deb:
+    needs: [meta, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - run: apt-get update -q && apt-get install -y -q python3 dpkg-dev
+      - run: packaging/deb/build_deb.sh "${{ needs.meta.outputs.version }}" dist/*.whl deb
+      # Install it like people do (dependencies and PySide6 come from Debian) and start it.
+      - name: Start the installed app
+        shell: bash
+        run: |
+          apt-get install -y -q ./deb/*.deb
+          catflap version
+          cd /tmp
+          QT_QPA_PLATFORM=offscreen CATFLAP_SMOKE_TEST=5 timeout 120 catflap-tray 2>&1 | tee smoke.log
+          grep -q "smoke test ok" smoke.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: deb/*.deb
+          retention-days: 1
+
   flatpak:
     needs: meta
     if: needs.meta.outputs.release == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    env:
+      # Set once with scripts/setup_flatpak_repo.sh. Without it, no update repository is
+      # published and the bundle works as before (updates through CatFlap itself).
+      FLATPAK_GPG_KEY: ${{ secrets.FLATPAK_GPG_KEY }}
+      REPO_URL: https://samschultzponsys.github.io/catflap/repo/
     steps:
       - uses: actions/checkout@v4
       - name: Install flatpak-builder, KDE SDK and PySide base app
@@ -126,13 +161,35 @@ jobs:
           sudo apt-get install -y -q flatpak flatpak-builder
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub org.kde.Sdk//6.11 org.kde.Platform//6.11 io.qt.PySide.BaseApp//6.11
-      - name: Build bundle
+      - name: Build
         run: |
-          v="${{ needs.meta.outputs.version }}"
           flatpak-builder --user --disable-rofiles-fuse --force-clean --repo=repo build-dir \
             packaging/flatpak/io.github.samschultzponsys.CatFlap.yml
+      # Sign the repository, so Discover and GNOME Software can update CatFlap from
+      # samschultzponsys.github.io/catflap like any other Flatpak.
+      - name: Sign the update repository
+        id: sign
+        if: env.FLATPAK_GPG_KEY != ''
+        shell: bash
+        run: |
+          export GNUPGHOME=$(mktemp -d)
+          printf '%s\n' "$FLATPAK_GPG_KEY" | gpg --batch --import
+          id=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/{print $10; exit}')
+          gpg --export "$id" > repo-key.gpg
+          flatpak build-sign repo io.github.samschultzponsys.CatFlap master --gpg-sign="$id" --gpg-homedir="$GNUPGHOME"
+          flatpak build-update-repo --gpg-sign="$id" --gpg-homedir="$GNUPGHOME" --title=CatFlap \
+            --default-branch=master --generate-static-deltas --prune repo
+          packaging/flatpak/make_site.sh repo repo-key.gpg "$REPO_URL" site
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      - name: Build bundle
+        shell: bash
+        run: |
+          v="${{ needs.meta.outputs.version }}"
+          extra=()
+          # A bundle that knows the signed repository: installing it also sets up updates.
+          [ -f repo-key.gpg ] && extra=(--repo-url="$REPO_URL" --gpg-keys=repo-key.gpg)
           flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
-            repo "catflap-${v}.flatpak" io.github.samschultzponsys.CatFlap master
+            "${extra[@]}" repo "catflap-${v}.flatpak" io.github.samschultzponsys.CatFlap master
       # Install the bundle and start it the way people do. 2.2-2.6 built fine but crashed
       # on start (PySide6 in the Flatpak has no QtNetwork); this would have caught it.
       - name: Start the built app
@@ -148,6 +205,11 @@ jobs:
         with:
           name: flatpak
           path: "*.flatpak"
+          retention-days: 1
+      - if: steps.sign.outputs.signed == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
           retention-days: 1
 
   windows-installer:
@@ -195,7 +257,7 @@ jobs:
           retention-days: 1
 
   publish:
-    needs: [meta, build, windows-tests, rpm, flatpak, windows-installer]
+    needs: [meta, build, windows-tests, rpm, deb, flatpak, windows-installer]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -213,3 +275,20 @@ jobs:
           notes=$(awk -v h="## $v" '$0==h{f=1;next} /^## /{f=0} f' CHANGELOG.md)
           notes="${notes}"$'\n\n'"**Windows:** catflap-$v-setup.exe can download WireGuard's engine from wireguard.com (you can untick it); the WireGuard app itself isn't installed."
           gh release create "v$v" out/* --target "$GITHUB_SHA" --title "CatFlap $v" --notes "${notes:-See CHANGELOG.md}"
+
+  # The signed Flatpak repository on GitHub Pages (only when FLATPAK_GPG_KEY is set),
+  # published after the release so the repository never runs ahead of it.
+  flatpak-repo:
+    needs: [flatpak, publish]
+    if: needs.flatpak.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

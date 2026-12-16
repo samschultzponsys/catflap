@@ -16,6 +16,7 @@ from typing import Any, Callable
 from . import bundle, checks, keys, leaks, netutil, safety, vpn, wgconf
 from .drivers import DriverError, GatewayConfig, NotSupported, get_driver_class
 from .drivers.base import Driver
+from .http import HttpError
 from .model import PALETTE, Network, PeerConfig, Profile, Site
 from .platform.base import Backend, TunnelStatus, get_backend
 from .secrets import SecretStore, gateway_key, profile_key
@@ -168,6 +169,64 @@ class Manager:
 
     def list_sites(self, gateway: str) -> list[Site]:
         return self.driver(gateway).list_sites()
+
+    # ---------------------------------------------------------------- API key health
+    KEY_EXPIRES = "key_expires"         # gateway option: "YYYY-MM-DD", set by the user
+    KEY_WARN_DAYS = 14
+
+    def set_key_expiry(self, gateway: str, date: str | None) -> None:
+        """Remember when a gateway's API key expires (UniFi shows it when the key is made;
+        its API doesn't report it). ``None`` or "" = never/unknown."""
+        cfg = dict(self.store.gateway(gateway))
+        opts = dict(cfg.get("options") or {})
+        if date:
+            _dt.date.fromisoformat(date)            # validates
+            opts[self.KEY_EXPIRES] = date
+        else:
+            opts.pop(self.KEY_EXPIRES, None)
+        cfg["options"] = opts
+        self.store.put_gateway(gateway, cfg)
+        self.store.save()
+
+    def key_expiry(self, gateway: str) -> _dt.date | None:
+        v = (self.store.gateway(gateway).get("options") or {}).get(self.KEY_EXPIRES)
+        try:
+            return _dt.date.fromisoformat(v) if v else None
+        except ValueError:
+            return None
+
+    def check_gateway_keys(self, today: _dt.date | None = None,
+                           test: bool = True) -> dict[str, str]:
+        """Problems with gateways' API keys, by gateway: expired or expiring soon (from the
+        date the user gave), or refused by the gateway right now (asked with a harmless
+        read). Network failures aren't reported: they say nothing about the key."""
+        today = today or _dt.date.today()
+        out: dict[str, str] = {}
+        for name, cfg in self.store.gateways().items():
+            if not self.secrets.get(gateway_key(name, "api_key")):
+                continue
+            exp = self.key_expiry(name)
+            if exp is not None:
+                left = (exp - today).days
+                if left < 0:
+                    out[name] = f"its API key expired on {exp.isoformat()}"
+                    continue
+                if left <= self.KEY_WARN_DAYS:
+                    out[name] = (f"its API key expires {'today' if left == 0 else 'tomorrow' if left == 1 else f'in {left} days'}"
+                                 f" ({exp.isoformat()})")
+            if not test:
+                continue
+            try:
+                self.driver(name).list_sites()
+            except (DriverError, HttpError) as e:
+                text = str(e).lower()
+                status = getattr(e, "status", None) or getattr(getattr(e, "__cause__", None), "status", None)
+                if status in (401, 403) or ("api key" in text and any(
+                        w in text for w in ("refused", "rejected", "expired", "invalid"))):
+                    out[name] = "it refused the API key: it has probably expired or been deleted"
+            except Exception:  # noqa: BLE001 - offline, DNS, TLS: not the key's fault
+                pass
+        return out
 
     def list_networks(self, gateway: str, site: str | None = None) -> tuple[Site, list[Network]]:
         d = self.driver(gateway)

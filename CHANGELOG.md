@@ -3,6 +3,23 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 4.0
+
+- **A .deb package** for Debian and Ubuntu (`catflap-X.Y_all.deb`, for releases that
+  package PySide6, e.g. Debian 13): `sudo apt install ./catflap-4.0_all.deb` pulls in
+  everything it needs. Each release's .deb is installed on Debian and started before it's
+  published, like the Flatpak, RPM and Windows app.
+- **UniFi API keys: warned before they expire.** UniFi's API doesn't say when a key
+  expires, so CatFlap asks for the date when you paste a new key (Advanced view → Gateways
+  → *Change API key…*, or `catflap gateway set-key NAME --expires YYYY-MM-DD`) and warns
+  two weeks ahead. It also tests each gateway's key twice a day and tells you when one is
+  refused (expired or deleted), before you need it. `catflap gateway check-keys` does the
+  same on demand.
+- **Ready for updates through Discover and GNOME Software.** The release pipeline can now
+  publish a signed Flatpak repository on GitHub Pages, and bundles then set it up when
+  installed. It starts once the repository's owner runs `scripts/setup_flatpak_repo.sh`
+  (creates the signing key and turns on Pages).
+
 ## 3.9
 
 - **"Why am I still seeing ads?"** (tray → AdGuard ▸ HTTPS filtering). AdGuard for Linux

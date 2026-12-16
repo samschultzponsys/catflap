@@ -72,15 +72,15 @@ from the UniFi UI and use `catflap import` instead. Every safety rule still appl
 | Platform | Backend | Status |
 |---|---|---|
 | Fedora (KDE Plasma, Wayland) | NetworkManager (nmcli, or D-Bus inside the Flatpak) | supported: Flatpak (recommended) or RPM |
-| Debian / Ubuntu | NetworkManager (nmcli, or D-Bus inside the Flatpak) | supported: Flatpak (recommended) or pipx. There's no `.deb` package yet |
+| Debian / Ubuntu | NetworkManager (nmcli, or D-Bus inside the Flatpak) | supported: Flatpak (recommended), `.deb` or pipx |
 | Other Linux with NetworkManager | NetworkManager, through the Flatpak | should work: the Flatpak brings everything it needs |
 | Windows 10/11 | WireGuard's tunnel service (engine only, no WireGuard app) | supported: installer (`setup.exe`) |
 
 ## Install
 
 Every version is published on the [releases page](https://github.com/samschultzponsys/catflap/releases)
-as soon as it's ready. Each release has a Flatpak bundle (any Linux), an RPM (Fedora),
-a Python wheel (pipx/pip, e.g. Debian and Ubuntu) and a Windows installer.
+as soon as it's ready. Each release has a Flatpak bundle (any Linux), an RPM (Fedora), a
+`.deb` (Debian and Ubuntu), a Python wheel (pipx/pip) and a Windows installer.
 
 ### Linux: Flatpak (recommended)
 
@@ -163,9 +163,25 @@ sudo dnf install https://github.com/samschultzponsys/catflap/releases/download/v
 
 The RPM also installs PySide6 (for the tray) and wireguard-tools as recommended packages.
 
+### Debian / Ubuntu: .deb
+
+For releases that package PySide6, which the tray needs (Debian 13 "trixie" and newer;
+on Ubuntu, `apt policy python3-pyside6.qtwidgets` shows whether yours has it):
+
+```bash
+curl -LO https://github.com/samschultzponsys/catflap/releases/download/v<version>/catflap-<version>_all.deb
+```
+
+```bash
+sudo apt install ./catflap-<version>_all.deb
+```
+
+apt pulls in NetworkManager, keyring support and PySide6. Every release's `.deb` is
+installed on Debian and started before it's published.
+
 ### Debian / Ubuntu: pipx
 
-The Flatpak above is the easiest way. To install with your system's Python instead:
+For older releases without PySide6 packages, use the Flatpak. Or, with your system's Python:
 
 ```bash
 sudo apt install network-manager python3-keyring python3-cryptography python3-pyside6.qtwidgets pipx
@@ -291,8 +307,11 @@ through Ubiquiti's cloud, the same way unifi.ui.com does.
 3. Open **API Keys** in the left menu → **Create New API Key**:
    - **Name:** `catflap`.
    - **Expiration:** the longest you're comfortable with; a year is a good balance.
-     When it expires, CatFlap says so, and you paste a new key in **Advanced view →
-     Gateways → Change API key**.
+     Note the date: UniFi's API doesn't report it, so CatFlap asks for it when you paste
+     a key in **Advanced view → Gateways → Change API key…** (or
+     `catflap gateway set-key NAME --expires YYYY-MM-DD`) and warns you two weeks ahead.
+     CatFlap also tests each gateway's key twice a day, so a key that expired or was
+     deleted is reported before you need it (`catflap gateway check-keys` does it now).
    - **Minimum scope:**
      - **Site Manager:** on. It lets CatFlap find your consoles.
      - **UniFi Applications:** on, with only **Network** (Protect isn't needed).
@@ -984,7 +1003,8 @@ Exit codes: `0` ok, `1` error, `2` usage, `3` checks failed.
 | `catflap gateway consoles` | List the UniFi consoles on a unifi.ui.com account |
 | `catflap gateway list` | List gateways |
 | `catflap gateway remove NAME` | Remove a gateway and its stored credentials |
-| `catflap gateway set-key NAME [--password] [--stdin]` | Replace the stored API key or password |
+| `catflap gateway set-key NAME [--password] [--stdin] [--expires YYYY-MM-DD]` | Replace the stored API key or password; `--expires` remembers when the key runs out (warned two weeks ahead) |
+| `catflap gateway check-keys` | Test every gateway's API key; report expired, expiring or refused ones |
 | `catflap gateway sites NAME` | List sites |
 | `catflap gateway networks NAME [--site S] [--check-local]` | List networks; flag ones that clash with where you are now |
 | `catflap gateway clients NAME [--site S]` | List VPN clients (devices); this PC's are marked |
@@ -1080,12 +1100,26 @@ ever sees the public key.
 | Installed via | Automatic update | Manual command |
 |---|---|---|
 | RPM | `pkexec dnf install <release rpm>` | `sudo dnf install <release rpm URL>` |
-| .deb (none published yet) | `pkexec apt-get install ./<deb>` | `sudo apt install ./catflap_<v>_all.deb` |
+| .deb | `pkexec apt-get install ./<deb>` | `sudo apt install ./catflap-<v>_all.deb` |
 | Flatpak | downloads the new bundle to `~/Downloads`; installs it too if you allowed it (below), into the **same installation** (user or system) the running copy came from | `flatpak install --user -y ~/Downloads/catflap-<v>.flatpak` (`--system` for a system-wide install) |
 | pipx | `pipx install --force <wheel>` | same |
 | pip | `pip install --upgrade <wheel>` | same |
 | Windows installer | downloads and runs the installer | download from the release page |
 | Source checkout | – | `git fetch --tags && git checkout v<version>` |
+
+**Updates through Discover or GNOME Software (Flatpak).** Each release is also published to
+CatFlap's own signed Flatpak repository at
+[samschultzponsys.github.io/catflap](https://samschultzponsys.github.io/catflap/). Add it once
+and your software center updates CatFlap like any other app (your sites and settings are
+kept):
+
+```bash
+flatpak install --user --reinstall https://samschultzponsys.github.io/catflap/io.github.samschultzponsys.CatFlap.flatpakref
+```
+
+`.flatpak` bundles from that release on set this up when you install them. *(For the
+repository's owner: it's published once `scripts/setup_flatpak_repo.sh` has created the
+signing key and turned on GitHub Pages; until then releases skip it.)*
 
 **Updating from the app.** **Help → Check for updates…** (or clicking the
 "update available" notification) opens the update window. It shows:

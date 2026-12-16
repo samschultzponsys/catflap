@@ -289,6 +289,20 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
                                                          QtWidgets.QLineEdit.Password)
                 if ok and key.strip():
                     m.set_gateway_secret(name, "api_key", key.strip())
+                    old = m.key_expiry(name)
+                    date, ok = QtWidgets.QInputDialog.getText(
+                        self, "When does the key expire?",
+                        "If you chose an expiry date when you created the key, enter it as "
+                        "YYYY-MM-DD and CatFlap warns you two weeks ahead.\nLeave it empty if "
+                        "the key never expires.", QtWidgets.QLineEdit.Normal, "")
+                    if ok:
+                        try:
+                            m.set_key_expiry(name, date.strip() or None)
+                        except ValueError:
+                            QtWidgets.QMessageBox.warning(self, "CatFlap", f"“{date}” isn't a date "
+                                                          "like 2027-03-31; the expiry wasn't saved.")
+                            m.set_key_expiry(name, old.isoformat() if old else None)
+                    a._key_warned.pop(name, None)
                     QtWidgets.QMessageBox.information(self, "CatFlap", "API key updated.")
             elif act == "gw-remove":
                 if QtWidgets.QMessageBox.question(
@@ -499,6 +513,7 @@ class TrayApp(QtCore.QObject if QtCore else object):
     POLL_MS = 5000
     UPDATE_CHECK_MS = 6 * 3600 * 1000   # while running, look for a new release every 6 hours
     INSTALL_CHECK_MS = 60_000      # look for a newer installed CatFlap every minute
+    KEY_CHECK_MS = 12 * 3600 * 1000  # test gateways' API keys twice a day
     SANDBOX_DETECT_S = 300         # Flatpak without permission: look for AdGuard every 5 min
     CYCLE_MS = 100          # tray color cycling: 100 ms steps,
     CYCLE_STEP = 0.04       # 2.5 s per site color
@@ -569,6 +584,13 @@ class TrayApp(QtCore.QObject if QtCore else object):
         self._install_timer = QtCore.QTimer(self)
         self._install_timer.timeout.connect(self.check_installed_version)
         self._install_timer.start(self.INSTALL_CHECK_MS)
+        # Gateways' API keys: test them now and then, so an expired one is noticed before
+        # you need it (UniFi's API doesn't say when a key expires).
+        self._key_warned: dict[str, tuple[str, str]] = {}
+        self._key_timer = QtCore.QTimer(self)
+        self._key_timer.timeout.connect(self.check_gateway_keys)
+        self._key_timer.start(self.KEY_CHECK_MS)
+        QtCore.QTimer.singleShot(90_000, self.check_gateway_keys)
 
     # -- settings
     def set_keep_os_entries(self, keep: bool) -> None:
@@ -659,6 +681,26 @@ class TrayApp(QtCore.QObject if QtCore else object):
                     "address may have changed, or the internet is down at one end). Click to "
                     "reconnect.", QtWidgets.QSystemTrayIcon.Warning, 10000)
         self.stale = stale
+
+    def check_gateway_keys(self) -> None:
+        if self.quitting or not self.m.store.gateways():
+            return
+        run_bg(self.m.check_gateway_keys, self._gateway_keys_checked)
+
+    def _gateway_keys_checked(self, problems, err) -> None:
+        if err or not problems:
+            return
+        import datetime as _dt
+        today = _dt.date.today().isoformat()
+        for name, why in sorted(problems.items()):
+            if self._key_warned.get(name) == (why, today):
+                continue                       # said so already today
+            self._key_warned[name] = (why, today)
+            self.tray.showMessage(
+                f"CatFlap: gateway “{name}”", f"{why[0].upper()}{why[1:]}. Create a new key (UniFi: "
+                "Settings → Control Plane → Integrations, or unifi.ui.com → API Keys) and paste it "
+                "in Advanced view → Gateways → Change API key.",
+                QtWidgets.QSystemTrayIcon.Warning, 15000)
 
     def reconnect(self, name: str) -> None:
         if name in self.busy:

@@ -227,7 +227,20 @@ def cmd_gateway_set_key(m: Manager, a, out: Out) -> int:
         return EXIT_USAGE
     m.set_gateway_secret(a.name, what, v)
     out.say(f"Updated the {what.replace('_', ' ')} for '{a.name}'.")
+    if what == "api_key" and a.expires is not None:
+        m.set_key_expiry(a.name, a.expires if a.expires not in ("", "never") else None)
+        out.say(f"Expiry: {a.expires or 'never'}.")
     return EXIT_OK
+
+
+def cmd_gateway_check_keys(m: Manager, a, out: Out) -> int:
+    problems = m.check_gateway_keys()
+    out.put("problems", problems)
+    for name in sorted(m.store.gateways()):
+        exp = m.key_expiry(name)
+        line = f"{name}: " + (f"PROBLEM: {problems[name]}" if name in problems else "API key OK")
+        out.say(line + (f" (expires {exp.isoformat()})" if exp and name not in problems else ""))
+    return EXIT_CHECKS if problems else EXIT_OK
 
 
 def cmd_gateway_sites(m: Manager, a, out: Out) -> int:
@@ -757,7 +770,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name")
     p.add_argument("--password", action="store_true")
     p.add_argument("--stdin", action="store_true")
+    p.add_argument("--expires", metavar="YYYY-MM-DD",
+                   help="when the new API key expires (shown when you create it), or 'never'; "
+                        "CatFlap warns two weeks ahead")
     p.set_defaults(fn=cmd_gateway_set_key)
+    p = gs.add_parser("check-keys", help="test every gateway's API key and report expired or "
+                      "refused ones")
+    p.set_defaults(fn=cmd_gateway_check_keys)
     p = gs.add_parser("sites", help="list sites on a gateway")
     p.add_argument("name")
     p.set_defaults(fn=cmd_gateway_sites)

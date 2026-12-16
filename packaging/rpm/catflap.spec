@@ -1,5 +1,5 @@
 Name:           catflap
-Version:        3.9
+Version:        4.0
 Release:        1%{?dist}
 Summary:        Safe one-click WireGuard remote access to your sites
 License:        Apache-2.0
