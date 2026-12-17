@@ -231,6 +231,39 @@ def profile_label(path: str) -> str:
 
 
 # ============================================================ the report
+TRUST_GUARDED = ("proxy_mode=auto", "https_filtering.enabled=true")
+
+
+def trust_row(ag: AdGuard, rep: Report, st: adguard.CliStatus) -> bool:
+    """Add the "browsers trust AdGuard's certificate" row. True if nothing's missing."""
+    host = ag.host
+    try:
+        ca = adguard.find_ca(ag, st)
+    except Exception as e:  # noqa: BLE001
+        print(f"catflap: couldn't read AdGuard's certificate: {e}", file=sys.stderr)
+        ca = None
+    if ca is None:
+        rep.add("trust", "Browsers trust AdGuard's certificate", BAD,
+                "AdGuard's certificate couldn't be found, so browsers can't trust it: with HTTPS "
+                "filtering on, every site would show \"Your connection is not private\". "
+                "Create and install it first.", fix="cert", fix_label="Run AdGuard's certificate setup")
+        return False
+    missing = adguard.untrusting_browsers(host, ca)
+    if not missing:
+        rep.add("trust", "Browsers trust AdGuard's certificate", OK, "Yes.")
+        return True
+    certutil = host.which("certutil")
+    rep.add("trust", "Browsers trust AdGuard's certificate", BAD,
+            "Not yet: " + ", ".join(s.name for s in missing) + ". With HTTPS filtering on, these "
+            "show \"Your connection is not private\" (NET::ERR_CERT_AUTHORITY_INVALID) on every "
+            "site. Chrome-family browsers only trust certificates in their own list (~/.pki/nssdb), "
+            "not the system's." + ("" if certutil else " Adding it needs 'certutil': install "
+                                    "nss-tools (Fedora) or libnss3-tools (Debian/Ubuntu)."),
+            fix="trust" if certutil else "", fix_label="Add it to these browsers",
+            target="|".join(s.path for s in missing))
+    return False
+
+
 def blocking_report(ag: AdGuard, ps: Callable[[adguard.Host], set[str]] = running_processes) -> Report:
     """Every setting that makes AdGuard for Linux block less than AdGuard for Windows."""
     rep = Report()
@@ -243,6 +276,10 @@ def blocking_report(ag: AdGuard, ps: Callable[[adguard.Host], set[str]] = runnin
             "Running." if st.state == adguard.ON else
             adguard.LABELS.get(st.state, st.state) + ": nothing is blocked until it's turned on.",
             fix="" if st.state == adguard.ON else "start", fix_label="Turn on")
+
+    # 0. Browsers must trust AdGuard's certificate before it filters their HTTPS, or every
+    #    site shows "Your connection is not private".
+    trust_row(ag, rep, st)
 
     # 1. Proxy mode
     mode = ag.proxy_mode()
@@ -396,6 +433,29 @@ def _set(ag: AdGuard, target: str) -> None:
 def apply(ag: AdGuard, check: adguard.Check, restart: bool = True) -> str:
     """Do what a check's fix button says. Returns a message for the user."""
     f, t = check.fix, check.target
+    if f == "trust":
+        ca = adguard.find_ca(ag)
+        if ca is None:
+            raise AdGuardError("AdGuard's certificate couldn't be found: run 'adguard-cli cert'.")
+        pem = adguard.save_ca(ca)
+        for path in t.split("|"):
+            adguard.fix_nss(ag.host, path, pem)
+        return "Added. Restart those browsers (close every window) for it to take effect."
+    if f == "cert":
+        if not adguard.open_terminal(ag.host, ag.argv("cert"), "AdGuard: certificate"):
+            raise AdGuardError("no terminal app found: run 'adguard-cli cert' in a terminal.")
+        return "Finish the certificate setup in the terminal, then run this check again."
+    if f == "config" and t in TRUST_GUARDED:
+        st = ag.status()
+        ca = adguard.find_ca(ag, st)
+        missing = adguard.untrusting_browsers(ag.host, ca) if ca is not None else None
+        if missing is None or missing:
+            raise AdGuardError(
+                "not changed: " + ("AdGuard's certificate wasn't found" if missing is None else
+                                   "these browsers don't trust AdGuard's certificate yet: "
+                                   + ", ".join(s.name for s in missing))
+                + ", so every site would show \"Your connection is not private\". Fix "
+                "\"Browsers trust AdGuard's certificate\" first.")
     if f == "start":
         ag.start()
         st = wait_on(ag)

@@ -904,6 +904,43 @@ class Report:
         return [c for c in self.checks if c.result == BAD]
 
 
+def find_ca(ag: "AdGuard", st: CliStatus | None = None,
+            fetch_fn: Callable[..., Any] = fetch_ca, sys_cas: list | None = None):
+    """AdGuard's root certificate: from the running proxy, the system store, or its files."""
+    host = ag.host
+    st = st or ag.status()
+    if sys_cas is None:
+        sys_cas = system_cas(host)[1]
+    ca = fetch_fn(ag.proxy_port()) if st.state == ON else None
+    if ca is None and sys_cas:
+        ca = sys_cas[0]
+    if ca is None:
+        for p in host.glob(["/etc/pki/ca-trust/source/anchors/*", "/usr/local/share/ca-certificates/*",
+                            "~/.local/share/adguard-cli/*.pem", "~/.local/share/adguard-cli/*.crt"]):
+            cas = adguard_cas(parse_certs(host.read(p) or b""))
+            if cas:
+                return cas[0]
+    return ca
+
+
+def uses_system_store(store: NssStore, wired: bool) -> bool:
+    """Does this browser trust what the system trusts? Fedora's Firefox does (p11-kit).
+    Chrome-family browsers don't: since Chrome's own root store they ignore NSS's built-in
+    roots, which is where p11-kit puts the system's, and only trust certificates added to
+    ~/.pki/nssdb. Flatpak apps don't see the system store at all."""
+    return wired and not store.flatpak and not store.chromium
+
+
+def untrusting_browsers(host: Host, ca) -> list[NssStore]:
+    """Browsers that would show "Your connection is not private" on every site once
+    AdGuard filters their HTTPS."""
+    sys_ok = any(same_cert(c, ca) for c in system_cas(host)[1])
+    wired = p11kit_wired(host)
+    return [s for s in nss_stores(host) if s.browser
+            and not (uses_system_store(s, wired) and sys_ok)
+            and store_has(host, s, ca) is False]
+
+
 def save_ca(ca) -> str:
     p = scratch_dir() / "adguard-personal-ca.pem"
     p.write_bytes(cert_pem(ca))
@@ -948,16 +985,7 @@ def https_report(ag: AdGuard, gateways: dict[str, dict] | None = None,
 
     # 2. AdGuard's certificate
     bundle, sys_cas = system_cas(host)
-    ca = fetch_fn(ag.proxy_port()) if st.state == ON else None
-    if ca is None and sys_cas:
-        ca = sys_cas[0]
-    if ca is None:
-        for p in host.glob(["/etc/pki/ca-trust/source/anchors/*", "/usr/local/share/ca-certificates/*",
-                            "~/.local/share/adguard-cli/*.pem", "~/.local/share/adguard-cli/*.crt"]):
-            cas = adguard_cas(parse_certs(host.read(p) or b""))
-            if cas:
-                ca = cas[0]
-                break
+    ca = find_ca(ag, st, fetch_fn, sys_cas)
     if ca is None:
         rep.add("ca", "AdGuard's certificate", BAD if pr.intercepted else INFO,
                 "Couldn't get AdGuard's certificate. AdGuard can create and install it "
@@ -984,7 +1012,7 @@ def https_report(ag: AdGuard, gateways: dict[str, dict] | None = None,
     certutil = host.which("certutil")
     for s in stores:
         has = store_has(host, s, ca)
-        uses_system = wired and not s.flatpak
+        uses_system = uses_system_store(s, wired)
         if has:
             rep.add("nss", s.name, OK, "AdGuard's certificate is trusted.", target=s.path)
         elif uses_system and sys_ok:

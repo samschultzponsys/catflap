@@ -3,6 +3,24 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 4.4
+
+- **Fixed: "Your connection is not private" (NET::ERR_CERT_AUTHORITY_INVALID) on every site
+  in Chrome after "Why am I still seeing ads?" → Fix all.** Fix all switched AdGuard to
+  automatic mode with HTTPS filtering, and CatFlap believed Chrome trusted AdGuard's
+  certificate because Fedora's system store did. Chrome-family browsers don't use the
+  system store for this; they only trust certificates added to their own list
+  (`~/.pki/nssdb`). Now:
+  - the ads check has a first row, *Browsers trust AdGuard's certificate*, naming each
+    browser that doesn't; its fix (and Fix all) adds the certificate to them;
+  - CatFlap won't switch on automatic mode or HTTPS filtering while a browser doesn't trust
+    the certificate, and says why;
+  - *Check HTTPS filtering* no longer marks Chrome as fine just because the system trusts
+    AdGuard.
+
+  If you're seeing this now: open *Why am I still seeing ads?…* and click *Add it to these
+  browsers* (needs `nss-tools`), then close every Chrome window and open it again.
+
 ## 4.3
 
 - **AdGuard stays on.** CatFlap now starts AdGuard again whenever it stops without you

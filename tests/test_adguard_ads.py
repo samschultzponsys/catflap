@@ -106,6 +106,15 @@ class FakeAg(adguard.AdGuard):
         return R(2, "", f"unknown {args}")
 
 
+@pytest.fixture(autouse=True)
+def trusted(monkeypatch):
+    """Browsers trust AdGuard's certificate unless a test says otherwise."""
+    state = {"missing": []}
+    monkeypatch.setattr(adguard, "find_ca", lambda ag, st=None, *a, **k: object())
+    monkeypatch.setattr(adguard, "untrusting_browsers", lambda host, ca: list(state["missing"]))
+    return state
+
+
 @pytest.fixture
 def setup(tmp_path):
     home = tmp_path / "home"
@@ -288,3 +297,50 @@ def test_filter_that_wont_turn_on_says_what_adguard_said(setup, monkeypatch):
     c = by_key(adguard_ads.blocking_report(ag, ps=ps))["filters"][0]
     with pytest.raises(adguard.AdGuardError, match="Still off: .*Quick Fixes.*not available"):
         adguard_ads.apply(ag, c, restart=False)
+
+
+# ============================================================ the browsers must trust AdGuard first
+def test_https_isnt_turned_on_while_chrome_doesnt_trust_adguard(setup, trusted, monkeypatch):
+    ag, _ = setup
+    ag.config["https_filtering.enabled"] = "false"
+    chrome = adguard.NssStore("/home/u/.pki/nssdb", "Chrome, Chromium, Brave, Edge, Vivaldi",
+                              False, True)
+    trusted["missing"] = [chrome]
+    monkeypatch.setattr(ag.host, "which", lambda n: None)          # no certutil: can't add it
+    rep = adguard_ads.blocking_report(ag, ps)
+    row = by_key(rep)["trust"][0]
+    assert row.result == BAD and "ERR_CERT_AUTHORITY_INVALID" in row.detail and not row.fix
+    lines = adguard_ads.apply_all(ag, rep)
+    assert ag.config["https_filtering.enabled"] == "false"         # left off: would break every site
+    assert ag.config["proxy_mode"] == "manual"
+    assert any("Your connection is not private" in line for line in lines)
+
+
+def test_fix_all_adds_the_certificate_to_chrome_first(setup, trusted, monkeypatch):
+    ag, _ = setup
+    chrome = adguard.NssStore("/home/u/.pki/nssdb", "Chrome, Chromium, Brave, Edge, Vivaldi",
+                              False, True)
+    trusted["missing"] = [chrome]
+    monkeypatch.setattr(ag.host, "which", lambda n: "/usr/bin/certutil" if n == "certutil" else None)
+    added = []
+
+    def fix_nss(host, path, pem):
+        added.append(path)
+        trusted["missing"] = []
+
+    monkeypatch.setattr(adguard, "fix_nss", fix_nss)
+    monkeypatch.setattr(adguard, "save_ca", lambda ca: "/tmp/ca.pem")
+    rep = adguard_ads.blocking_report(ag, ps)
+    assert rep.problems[0].key in ("adguard", "trust")
+    adguard_ads.apply_all(ag, rep)
+    assert added == ["/home/u/.pki/nssdb"] and ag.config["proxy_mode"] == "auto"
+
+
+def test_chrome_doesnt_count_on_the_system_store():
+    chrome = adguard.NssStore("/h/.pki/nssdb", "Chrome", False, True)
+    firefox = adguard.NssStore("/h/.mozilla/firefox/x", "Firefox", False, False)
+    flat = adguard.NssStore("/h/.var/app/org.mozilla.firefox/x", "Firefox (Flatpak)", True, False)
+    assert adguard.uses_system_store(firefox, True)
+    assert not adguard.uses_system_store(chrome, True)
+    assert not adguard.uses_system_store(flat, True)
+    assert not adguard.uses_system_store(firefox, False)
