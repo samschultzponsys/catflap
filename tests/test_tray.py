@@ -502,6 +502,17 @@ class FakeAdGuard:
         self.calls.append("stop")
         self.state = "off"
 
+    check_text = "Filters updated"
+    check_stops = False
+    update_available = None
+
+    def run(self, *args, **kw):
+        self.calls.append(" ".join(args))
+        if args[:1] == ("check-update",) and self.check_stops:
+            self.state = "off"
+        import types
+        return types.SimpleNamespace(rc=0, text=self.check_text)
+
 
 def test_icon_adguard_shield(qapp):
     plain = make_icon([]).pixmap(64, 64).toImage()
@@ -613,7 +624,8 @@ def test_tray_adguard_update_notice(qapp, manager, monkeypatch):
     wait_for(qapp, lambda: not app._ag_polling)
     assert len([m for m in shown if "1.5.1" in m]) <= 1              # told once per version
     next(a for a in app.menu.actions() if a.text() == "    ⬆ Update AdGuard to 1.5.1…").trigger()
-    assert opened == ["adguard-cli stop && adguard-cli update ; adguard-cli start"]
+    assert opened == ["adguard-cli stop ; adguard-cli update ; adguard-cli start ; adguard-cli check-update"]
+    assert app._ag_hold_until > time.time() + 500          # no restarting it mid-update
 
 
 @linux_only
@@ -625,8 +637,51 @@ def test_tray_adguard_update_stops_and_restarts_adguard(qapp, manager, monkeypat
     app = tray.TrayApp(qapp, manager, adguard_cli=ag)
     app.timer.stop()
     wait_for(qapp, lambda: app.ag_state == "on")
-    app.adguard_update()
-    assert opened == ["adguard-cli stop && adguard-cli update ; adguard-cli start"]
+    ag.check_text = "Filters updated\n\n> AdGuard CLI v1.6.0 is now available\n"
+    app.adguard_update()                     # filters first; that finds a new version: install it
+    wait_for(qapp, lambda: opened)
+    assert opened == ["adguard-cli stop ; adguard-cli update ; adguard-cli start ; adguard-cli check-update"]
+
+
+@linux_only
+def test_tray_filter_update_keeps_adguard_on(qapp, manager, monkeypatch):
+    from catflap import adguard
+    ag = FakeAdGuard("on")
+    ag.check_stops = True                    # check-update leaves the proxy stopped
+    monkeypatch.setattr(adguard, "wait_running",
+                        lambda a, seconds=15, sleep=None: a.status())
+    app = tray.TrayApp(qapp, manager, adguard_cli=ag)
+    app.timer.stop()
+    wait_for(qapp, lambda: app.ag_state == "on")
+    app.adguard_refresh_filters(quiet=True)
+    wait_for(qapp, lambda: not app._ag_refreshing)
+    assert ag.state == "on" and "start" in ag.calls
+    assert adguard.FILTERS_AT_KEY in app.settings
+
+
+@linux_only
+def test_tray_watchdog_starts_adguard_again(qapp, manager, monkeypatch):
+    from catflap import adguard
+    ag = FakeAdGuard("on")
+    monkeypatch.setattr(adguard, "wait_running",
+                        lambda a, seconds=15, sleep=None: a.status())
+    app = tray.TrayApp(qapp, manager, adguard_cli=ag)
+    app.timer.stop()
+    app.settings[adguard.FILTERS_AT_KEY] = time.time()
+    wait_for(qapp, lambda: app.ag_state == "on")
+    assert app.settings[adguard.WANTED_KEY] == "on"
+    ag.state = "off"                         # stopped behind CatFlap's back
+    app.poll_adguard()
+    wait_for(qapp, lambda: ag.state == "on")
+    wait_for(qapp, lambda: not app.ag_busy)
+    assert ag.calls.count("start") == 1
+    app.adguard_do("off")                    # you turned it off: stays off
+    wait_for(qapp, lambda: not app.ag_busy)
+    assert app.settings[adguard.WANTED_KEY] == "off"
+    app._ag_restart_try = 0
+    app.poll_adguard()
+    wait_for(qapp, lambda: not app._ag_polling)
+    assert ag.state == "off"
 
 
 @linux_only
@@ -949,7 +1004,8 @@ def test_adguard_is_a_card_and_a_row(qapp, manager):
     menu = tray.QtWidgets.QMenu()
     app.fill_adguard_menu(menu)                           # the one shared menu
     labels = _labels(menu)
-    for want in ("Turn on AdGuard", "Pause for 5 minutes", "Update AdGuard…",
+    for want in ("Turn on AdGuard", "Pause for 5 minutes", "Update AdGuard and its filters",
+                 "Keep AdGuard on (start it again if it stops)",
                  "Check HTTPS filtering…", "Show filter lists",
                  "Show AdGuard's shield on the tray icon"):
         assert want in labels

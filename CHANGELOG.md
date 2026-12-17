@@ -3,6 +3,22 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 4.3
+
+- **AdGuard stays on.** CatFlap now starts AdGuard again whenever it stops without you
+  turning it off or pausing it in CatFlap: after an update, a crash, or another program
+  stopping it. It tries within a minute, tells you when it did, and if it can't (a password
+  prompt, repeated failures) it says why, retries every 10 minutes, and a click on the
+  notification opens a terminal running `adguard-cli start`. *Keep AdGuard on* in the
+  AdGuard menu turns this off.
+- **Updating AdGuard and its filters is one action**, *Update AdGuard and its filters*. It
+  updates the filters, and if there's a new AdGuard version it installs that in a terminal
+  too (stop, update, start, update filters). Previously the filter check could leave AdGuard
+  stopped; now CatFlap checks it's running afterwards and starts it if not.
+- **Filters update by themselves once a day**, in the background, keeping AdGuard on. New
+  AdGuard versions are still noticed as CatFlap polls, with one notification per version.
+- CLI: `catflap adguard update-filters`.
+
 ## 4.2
 
 - **"Why am I still seeing ads?" no longer insists on a filter list your AdGuard can't

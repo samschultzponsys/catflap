@@ -67,6 +67,10 @@ LABELS = {ON: "Protecting", PAUSED: "Paused", OFF: "Turned off", UNKNOWN: "Statu
 # Settings keys
 SHOW_KEY = "adguard_show"                  # show the shield on the tray icon (default on)
 PAUSE_KEY = "adguard_paused_until"         # epoch seconds; -1 = until resumed; absent = not paused
+KEEP_ON_KEY = "adguard_keep_on"            # restart AdGuard when it stops by itself (default on)
+WANTED_KEY = "adguard_wanted"              # "on" / "off": what you last chose (or saw running)
+FILTERS_AT_KEY = "adguard_filters_updated" # epoch seconds of the last daily filter update
+FILTER_UPDATE_S = 24 * 3600
 FOREVER = -1
 
 
@@ -433,10 +437,83 @@ def terminal_argv(host: Host, argv: list[str] | str, title: str = "AdGuard") -> 
 
 
 def update_script(ag: "AdGuard", running: bool) -> str:
-    """``adguard-cli update`` refuses while the proxy runs: stop it, update, start it again."""
+    """Update AdGuard and its filters in one go. ``adguard-cli update`` refuses while the
+    proxy runs, so stop it first; AdGuard is started again whatever the update did (``;``),
+    then the filters are updated."""
     if not running:
-        return shell_steps([(ag.argv("update"), ";")])
-    return shell_steps([(ag.argv("stop"), "&&"), (ag.argv("update"), ";"), (ag.argv("start"), ";")])
+        return shell_steps([(ag.argv("update"), ";"), (ag.argv("check-update"), ";")])
+    return shell_steps([(ag.argv("stop"), ";"), (ag.argv("update"), ";"), (ag.argv("start"), ";"),
+                        (ag.argv("check-update"), ";")])
+
+
+# ============================================================ keeping AdGuard on
+def wait_running(ag: "AdGuard", seconds: float = 15, sleep: Callable[[float], Any] = time.sleep) -> CliStatus:
+    """AdGuard's status once it runs, or after ``seconds`` if it doesn't come up."""
+    end = time.monotonic() + seconds
+    while True:
+        st = ag.status()
+        if st.state == ON or time.monotonic() >= end:
+            return st
+        sleep(1)
+
+
+@dataclass
+class FilterRefresh:
+    text: str                 # what adguard-cli said
+    update: str | None        # a newer AdGuard version, if it mentioned one
+    restarted: bool = False   # AdGuard stopped during the update and CatFlap started it again
+    running: bool = True      # AdGuard is running afterwards (when it was before)
+
+
+def refresh_filters(ag: "AdGuard", sleep: Callable[[float], Any] = time.sleep) -> FilterRefresh:
+    """Update filters (and learn about new AdGuard versions) with ``check-update``, without
+    leaving AdGuard off: if it was running before and isn't after, start it again."""
+    before = ag.status().state
+    r = ag.run("check-update", timeout=300)
+    text, update = split_notice(r.text)
+    if update:
+        ag.update_available = update
+    out = FilterRefresh(text, update or ag.update_available)
+    if before == ON:
+        st = wait_running(ag, 10, sleep)
+        if st.state != ON:
+            try:
+                ag.start()
+                st = wait_running(ag, 15, sleep)
+                out.restarted = st.state == ON
+            except AdGuardError:
+                pass
+            out.running = st.state == ON
+    if r.rc != 0 and not text:
+        raise AdGuardError(f"adguard-cli check-update failed (exit {r.rc})")
+    return out
+
+
+def note_state(settings: dict, raw: str) -> bool:
+    """Remember that AdGuard is wanted on whenever it's seen running. True if changed."""
+    if raw == ON and settings.get(WANTED_KEY) != "on":
+        settings[WANTED_KEY] = "on"
+        return True
+    return False
+
+
+def should_restart(raw: str, settings: dict, now: float, last_try: float, failures: int,
+                   hold_until: float = 0.0) -> bool:
+    """Start AdGuard again by itself? Only when it's off although it's wanted on (not
+    turned off or paused in CatFlap), keeping it on is enabled, nothing (an update) asked
+    to hold off, and not too soon after a failed try: every minute, then every 10."""
+    if raw != OFF or not settings.get(KEEP_ON_KEY, True):
+        return False
+    if settings.get(WANTED_KEY) != "on" or settings.get(PAUSE_KEY) is not None:
+        return False
+    if now < hold_until:
+        return False
+    gap = 60 if failures < 3 else 600
+    return now - last_try >= gap
+
+
+def filters_due(settings: dict, now: float) -> bool:
+    return now - float(settings.get(FILTERS_AT_KEY) or 0) >= FILTER_UPDATE_S
 
 
 def open_terminal(host: Host, argv: list[str] | str, title: str = "AdGuard") -> bool:
@@ -517,11 +594,13 @@ def pause(ag: AdGuard, settings: dict, seconds: float | None, now: float | None 
 def resume(ag: AdGuard, settings: dict) -> None:
     ag.start()
     settings.pop(PAUSE_KEY, None)
+    settings[WANTED_KEY] = "on"
 
 
 def turn_off(ag: AdGuard, settings: dict) -> None:
     ag.stop()
     settings.pop(PAUSE_KEY, None)
+    settings[WANTED_KEY] = "off"         # you turned it off: don't start it again by itself
 
 
 def describe(state: str, settings: dict, now: float | None = None) -> str:

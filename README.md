@@ -840,17 +840,27 @@ Nothing appears if it isn't installed.
 - **Pause:** *for 5 minutes / 30 minutes / 1 hour / until I resume*. CatFlap turns it back on
   when the time is up (CatFlap must be running then). If AdGuard is started some other way
   while paused, the pause is forgotten.
-- **Updates:** *Update AdGuard to X…* (or *Update AdGuard…*) and *Check for AdGuard and
-  filter updates*. The update runs in a terminal so you can see progress and type your
-  password if asked; AdGuard can't update while it's running, so CatFlap stops it, updates,
-  and starts it again. CatFlap also shows a notification once per new version.
+- **Updates:** one action, *Update AdGuard and its filters* (*⬆ Update AdGuard to X and
+  its filters…* when a new version is out). Without a new version it updates the filters in
+  the background; if that turns up a new version, or one was already known, the update runs
+  in a terminal so you can see progress and type your password if asked. AdGuard can't
+  update while it's running, so CatFlap stops it, updates, starts it again and updates the
+  filters. CatFlap checks for new AdGuard versions as it polls and notifies you once per
+  version. **Filters update by themselves once a day** (`catflap adguard update-filters`
+  does it now); if AdGuard stops while they update, CatFlap starts it again.
 - **HTTPS filtering:** *Why am I still seeing ads?…* (below), *Check HTTPS filtering…*,
   *Exclude an app from HTTPS filtering…*,
   *Set up the HTTPS filtering certificate…* (`cert`, in a terminal).
 - **More:** *Show filter lists*, *Connect the AdGuard browser extension*
   (`install-browser-integration`), *License information*, *Start AdGuard when the computer
-  starts…* (`install-service`), *Run AdGuard setup in a terminal…* (`configure`), and *Show
-  AdGuard's shield on the tray icon*.
+  starts…* (`install-service`), *Run AdGuard setup in a terminal…* (`configure`), *Keep
+  AdGuard on* and *Show AdGuard's shield on the tray icon*.
+- **Keep AdGuard on (start it again if it stops)**, on by default: if AdGuard stops without
+  you turning it off or pausing it in CatFlap (an update, a crash, another program),
+  CatFlap starts it again within a minute and tells you. If it can't (it needs your
+  password, or keeps failing), it says why, retries every 10 minutes, and clicking the
+  notification opens a terminal running `adguard-cli start`. Turning AdGuard off in CatFlap
+  is respected until you turn it back on.
 
 **Why am I still seeing ads?** (`catflap adguard ads-check`). AdGuard for Linux comes with
 much less switched on than the Windows app, so the same license blocks fewer ads. This

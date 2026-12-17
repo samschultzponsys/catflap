@@ -557,6 +557,12 @@ def cmd_adguard(m: Manager, a, out: Out) -> int:
                     if mins is not None else "Paused until 'catflap adguard resume'.")
         elif a.action == "resume":
             adguard.resume(ag, settings)
+        elif a.action == "update-filters":
+            res = adguard.refresh_filters(ag)
+            settings[adguard.FILTERS_AT_KEY] = time.time()
+            out.say("AdGuard's filters are updated."
+                    + (" AdGuard had stopped; it was started again." if res.restarted else "")
+                    + ("" if res.running else " AdGuard isn't running: run 'adguard-cli start'."))
         elif a.action == "exclude":
             if not a.arg:
                 raise ValueError("name the app to exclude, e.g. catflap adguard exclude discord")
@@ -572,7 +578,9 @@ def cmd_adguard(m: Manager, a, out: Out) -> int:
     m.store.save()
     out.say(f"AdGuard: {adguard.describe(state, settings)}")
     if st.update:
-        out.say(f"AdGuard {st.update} is available: run 'adguard-cli update'")
+        out.say(f"AdGuard {st.update} is available: update it from the tray menu "
+                "(Update AdGuard and its filters), or run 'adguard-cli stop; adguard-cli update; "
+                "adguard-cli start'")
     out.put("update", st.update)
     out.put("state", state)
     out.put("status", st.text)
@@ -892,7 +900,7 @@ def build_parser() -> argparse.ArgumentParser:
                        "HTTPS filtering check")
     p.add_argument("action", nargs="?", default="status",
                    choices=("status", "on", "off", "pause", "resume", "https-check", "exclude",
-                            "ads-check", "ads-fix"))
+                            "ads-check", "ads-fix", "update-filters"))
     p.add_argument("arg", nargs="?", help="pause: minutes, or 'forever' (default); "
                    "exclude: the program's executable name (e.g. discord, 'python3*')")
     p.add_argument("--all", action="store_true", help="exclude: don't filter the app at all, "

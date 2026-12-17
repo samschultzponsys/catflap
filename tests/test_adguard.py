@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import socket
+import types
 import ssl
 import stat
 import sys
@@ -463,12 +464,13 @@ def test_adguard_cli_listed_on_linux(fake_cli):
 def test_update_stops_first_and_starts_after(fake_cli):
     ag = adguard.AdGuard(adguard.Host(flatpak=False))
     exe = str(fake_cli / "adguard-cli")
-    assert adguard.update_script(ag, running=True) == f"{exe} stop && {exe} update ; {exe} start"
-    assert adguard.update_script(ag, running=False) == f"{exe} update"
+    assert adguard.update_script(ag, running=True) == (
+        f"{exe} stop ; {exe} update ; {exe} start ; {exe} check-update")
+    assert adguard.update_script(ag, running=False) == f"{exe} update ; {exe} check-update"
     host = adguard.Host(flatpak=False)
     host.which = lambda n: "/usr/bin/konsole" if n == "konsole" else None
     argv = adguard.terminal_argv(host, adguard.update_script(ag, True), "AdGuard: update")
-    assert argv[:4] == ["konsole", "-e", "bash", "-c"] and f"{exe} stop && {exe} update" in argv[4]
+    assert argv[:4] == ["konsole", "-e", "bash", "-c"] and f"{exe} stop ; {exe} update" in argv[4]
 
 
 def test_proxy_answers_and_sandbox_detection():
@@ -523,3 +525,81 @@ def test_browsers_only_default_and_non_browser_apps(fake_cli, tmp_path):
     assert by["HTTPS filtering"].result == adguard.OK and "only in browsers" in by["HTTPS filtering"].detail
     assert by["Steam (Flatpak)"].result == adguard.INFO and by["Steam (Flatpak)"].fix_label == "Add anyway"
     assert not rep.problems
+
+
+# ============================================================ keeping AdGuard on
+def test_watchdog_restarts_only_when_wanted():
+    s: dict = {}
+    off, on = adguard.OFF, adguard.ON
+    assert not adguard.should_restart(off, s, 1000, 0, 0)            # never seen on
+    assert adguard.note_state(s, on) and not adguard.note_state(s, on)
+    assert s[adguard.WANTED_KEY] == "on"
+    assert adguard.should_restart(off, s, 1000, 0, 0)
+    assert not adguard.should_restart(on, s, 1000, 0, 0)
+    assert not adguard.should_restart(off, s, 1000, 970, 0)          # tried 30 s ago
+    assert not adguard.should_restart(off, s, 1000, 600, 3)          # backing off after 3 fails
+    assert adguard.should_restart(off, s, 1300, 600, 3)
+    assert not adguard.should_restart(off, s, 1000, 0, 0, hold_until=1200)   # an update runs
+    s[adguard.PAUSE_KEY] = 2000
+    assert not adguard.should_restart(off, s, 1000, 0, 0)            # paused in CatFlap
+    del s[adguard.PAUSE_KEY]
+    s[adguard.KEEP_ON_KEY] = False
+    assert not adguard.should_restart(off, s, 1000, 0, 0)            # setting off
+    s[adguard.KEEP_ON_KEY] = True
+    s[adguard.WANTED_KEY] = "off"                                    # turned off in CatFlap
+    assert not adguard.should_restart(off, s, 1000, 0, 0)
+
+
+def test_turn_off_and_resume_record_wish(fake_cli):
+    ag = adguard.AdGuard(adguard.Host(flatpak=False))
+    s: dict = {}
+    adguard.resume(ag, s)
+    assert s[adguard.WANTED_KEY] == "on"
+    adguard.turn_off(ag, s)
+    assert s[adguard.WANTED_KEY] == "off"
+
+
+def test_filters_due_daily():
+    assert adguard.filters_due({}, 1.7e9)
+    s = {adguard.FILTERS_AT_KEY: 1000.0}
+    assert not adguard.filters_due(s, 1000 + 3600)
+    assert adguard.filters_due(s, 1000 + 24 * 3600)
+
+
+class _FakeAg:
+    def __init__(self, states, rc=0, text="Filters updated", start_ok=True):
+        self.states = list(states)
+        self.rc, self.text, self.start_ok = rc, text, start_ok
+        self.started = 0
+        self.update_available = None
+
+    def status(self):
+        st = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+        return adguard.CliStatus(st, "")
+
+    def run(self, *args, **kw):
+        return types.SimpleNamespace(rc=self.rc, text=self.text)
+
+    def start(self):
+        self.started += 1
+        if self.start_ok:
+            self.states = [adguard.ON]
+        return ""
+
+
+def test_refresh_filters_starts_adguard_again():
+    on, off = adguard.ON, adguard.OFF
+    ag = _FakeAg([on, off])                          # stopped during check-update
+    res = adguard.refresh_filters(ag, sleep=lambda s: None)
+    assert ag.started == 1 and res.restarted and res.running
+    ag = _FakeAg([on])                               # stayed on: left alone
+    res = adguard.refresh_filters(ag, sleep=lambda s: None)
+    assert ag.started == 0 and not res.restarted and res.running
+    ag = _FakeAg([off])                              # was off (you turned it off): left off
+    res = adguard.refresh_filters(ag, sleep=lambda s: None)
+    assert ag.started == 0
+    ag = _FakeAg([on, off], start_ok=False)
+    res = adguard.refresh_filters(ag, sleep=lambda s: None)
+    assert not res.running
+    ag = _FakeAg([on], text="Done\n\n> AdGuard CLI v1.6.0 is now available\n")
+    assert adguard.refresh_filters(ag, sleep=lambda s: None).update == "1.6.0"

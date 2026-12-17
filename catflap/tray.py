@@ -532,6 +532,13 @@ class TrayApp(QtCore.QObject if QtCore else object):
         self.ag_in_sandbox_seen = False     # Flatpak: AdGuard runs, but we may not control it
         self._ag_detect_at = 0.0
         self._ag_asked = False
+        # Keeping AdGuard on (see adguard.should_restart) and its daily filter update.
+        self._ag_restart_try = 0.0
+        self._ag_restart_failures = 0
+        self._ag_hold_until = 0.0            # an update in a terminal stops it on purpose
+        self._ag_prompt_start = False        # a notification click starts it in a terminal
+        self._ag_refreshing = False
+        self._started_at = time.time()
         self.settings = self.m.store.settings()
         self.quitting = False
         self.instance_server = None         # see claim_single_instance()
@@ -984,12 +991,99 @@ class TrayApp(QtCore.QObject if QtCore else object):
                                   f"Update AdGuard to {st.update}… in the tray menu or the "
                                   "CatFlap window.",
                                   QtWidgets.QSystemTrayIcon.Information, 8000)
+        if adguard.note_state(self.settings, st.state):
+            self.m.store.save()
+        if st.state == adguard.ON:
+            self._ag_restart_failures = 0
         state = adguard.effective_state(st.state, self.settings)
         if state == adguard.PAUSED and adguard.pause_due(self.settings):
             self.adguard_do("resume", notify="AdGuard protection is back on.")
+        elif (not self.ag_busy and not self._ag_refreshing and adguard.should_restart(
+                st.state, self.settings, time.time(), self._ag_restart_try,
+                self._ag_restart_failures, self._ag_hold_until)):
+            self._adguard_autostart()
+        if (st.state in (adguard.ON, adguard.OFF) and not self._ag_refreshing
+                and adguard.filters_due(self.settings, time.time())
+                and time.time() - self._started_at > 120):
+            self.adguard_refresh_filters(quiet=True)
         if state != self.ag_state:
             self.ag_state = state
             self._render()
+
+    # -- keeping AdGuard on
+    def _adguard_autostart(self) -> None:
+        """AdGuard stopped although you didn't turn it off in CatFlap: start it again."""
+        self._ag_restart_try = time.time()
+        ag = self.ag
+
+        def work():
+            ag.start()
+            return adguard.wait_running(ag, 15)
+
+        def done(st, err):
+            self.ag_busy = False
+            if st is not None and st.state == adguard.ON:
+                self._ag_restart_failures = 0
+                self.tray.showMessage("AdGuard", "AdGuard had stopped. CatFlap started it again.",
+                                      QtWidgets.QSystemTrayIcon.Information, 4000)
+            else:
+                # A password prompt can't be answered in the background: back off at once.
+                self._ag_restart_failures += 3 if isinstance(err, adguard.NeedsTerminal) else 1
+                if self._ag_restart_failures in (3, 4):
+                    self._ag_prompt_start = True
+                    why = friendly_error(err) if err else adguard.split_notice(
+                        st.text if st else "")[0][:200]
+                    self.tray.showMessage(
+                        "AdGuard is off", "AdGuard stopped and CatFlap couldn't start it again"
+                        + (f" ({why})" if why else "") + ". Click to start it in a terminal and "
+                        "see why. CatFlap keeps trying every 10 minutes.",
+                        QtWidgets.QSystemTrayIcon.Warning, 15000)
+            self.poll_adguard()
+
+        self.ag_busy = True
+        run_bg(work, done)
+
+    def set_adguard_keep_on(self, on: bool) -> None:
+        self.set_setting(adguard.KEEP_ON_KEY, bool(on))
+
+    def adguard_refresh_filters(self, quiet: bool = False, then_update: bool = False) -> None:
+        """Update AdGuard's filters (daily, or from Update AdGuard), keeping AdGuard on."""
+        if self._ag_refreshing:
+            return
+        self._ag_refreshing = True
+        if not quiet:
+            self.tray.showMessage("AdGuard", "Updating AdGuard's filters…",
+                                  QtWidgets.QSystemTrayIcon.Information, 3000)
+
+        def done(res, err):
+            self._ag_refreshing = False
+            self.set_setting(adguard.FILTERS_AT_KEY, time.time())
+            if err:
+                print(f"catflap: AdGuard filter update failed: {err}", file=sys.stderr)
+                if not quiet:
+                    self.tray.showMessage("AdGuard", "Couldn't update the filters: "
+                                          + friendly_error(err), QtWidgets.QSystemTrayIcon.Warning)
+                self.poll_adguard()
+                return
+            if res.update:
+                self.ag_update = res.update
+            if not res.running:
+                self._ag_prompt_start = True
+                self.tray.showMessage("AdGuard is off", "AdGuard stopped while updating its "
+                                      "filters and didn't start again. Click to start it in a "
+                                      "terminal.", QtWidgets.QSystemTrayIcon.Warning, 15000)
+            elif then_update and res.update:
+                self._adguard_update_app()
+            elif not quiet:
+                self.tray.showMessage(
+                    "AdGuard", "Filters updated." + (f" AdGuard {res.update} is available."
+                                                     if res.update else " AdGuard is up to date.")
+                    + (" (AdGuard had stopped; CatFlap started it again.)" if res.restarted else ""),
+                    QtWidgets.QSystemTrayIcon.Information, 5000)
+            self.poll_adguard()
+            self._render()
+
+        run_bg(lambda: adguard.refresh_filters(self.ag), done)
 
     def set_adguard_show(self, on: bool) -> None:
         self.set_setting(adguard.SHOW_KEY, bool(on))
@@ -1053,12 +1147,12 @@ class TrayApp(QtCore.QObject if QtCore else object):
             a.setEnabled(state == adguard.ON and not busy)
 
         menu.addSection("Updates")
-        if v["update"]:
-            menu.addAction(f"⬆ Update AdGuard to {v['update']}…", self.adguard_update)
-        else:
-            menu.addAction("Update AdGuard…", self.adguard_update)
-        menu.addAction("Check for AdGuard and filter updates",
-                       lambda: self.adguard_output("AdGuard updates", self.ag.check_update))
+        menu.addAction(f"⬆ Update AdGuard to {v['update']} and its filters…" if v["update"]
+                       else "Update AdGuard and its filters", self.adguard_update)
+        at = self.settings.get(adguard.FILTERS_AT_KEY)
+        info = menu.addAction("Filters update by themselves every day" + (
+            time.strftime(" (last: %a %H:%M)", time.localtime(float(at))) if at else ""))
+        info.setEnabled(False)
 
         menu.addSection("HTTPS filtering")
         menu.addAction("Why am I still seeing ads?…", self.adguard_ads_check)
@@ -1077,6 +1171,12 @@ class TrayApp(QtCore.QObject if QtCore else object):
                        lambda: self._adguard_terminal(self.ag.argv("install-service")))
         menu.addAction("Run AdGuard setup in a terminal…",
                        lambda: self._adguard_terminal(self.ag.argv("configure")))
+        keep = menu.addAction("Keep AdGuard on (start it again if it stops)")
+        keep.setCheckable(True)
+        keep.setChecked(self.settings.get(adguard.KEEP_ON_KEY, True))
+        keep.setToolTip("If AdGuard stops without you turning it off or pausing it in CatFlap "
+                        "(an update, a crash), CatFlap starts it again.")
+        keep.toggled.connect(self.set_adguard_keep_on)
         show = menu.addAction("Show AdGuard's shield on the tray icon")
         show.setCheckable(True)
         show.setChecked(self.settings.get(adguard.SHOW_KEY, True))
@@ -1109,7 +1209,8 @@ class TrayApp(QtCore.QObject if QtCore else object):
             return
         ag = self.ag
         # Worker threads get a copy; the pause is recorded on the UI thread when it worked.
-        settings = {k: v for k, v in self.settings.items() if k == adguard.PAUSE_KEY}
+        settings = {k: v for k, v in self.settings.items()
+                    if k in (adguard.PAUSE_KEY, adguard.WANTED_KEY)}
 
         def work():
             if what == "on":
@@ -1140,6 +1241,9 @@ class TrayApp(QtCore.QObject if QtCore else object):
                     self.settings[adguard.PAUSE_KEY] = settings[adguard.PAUSE_KEY]
                 else:
                     self.settings.pop(adguard.PAUSE_KEY, None)
+                if adguard.WANTED_KEY in settings:
+                    self.settings[adguard.WANTED_KEY] = settings[adguard.WANTED_KEY]
+                self._ag_restart_failures = 0
                 msg = notify or {
                     "on": "AdGuard protection is on.", "off": "AdGuard protection is off.",
                     "resume": "AdGuard protection is back on.",
@@ -1177,9 +1281,21 @@ class TrayApp(QtCore.QObject if QtCore else object):
                                               "this in a terminal:\n\n" + " ".join(argv))
 
     def adguard_update(self) -> None:
+        """One action for everything: with a new AdGuard version, update the app and the
+        filters in a terminal; otherwise update the filters (which also looks for a new
+        version, and then installs it too). AdGuard is kept on throughout."""
+        if self.ag_update:
+            self._adguard_update_app()
+        else:
+            self.adguard_refresh_filters(then_update=True)
+
+    def _adguard_update_app(self) -> None:
         """``adguard-cli update`` in a terminal (it may ask for a password and shows
-        progress). It refuses while the proxy runs, so stop it first and start it after."""
+        progress). It refuses while the proxy runs, so stop it first, start it after, and
+        update the filters. The watchdog holds off meanwhile, then starts AdGuard if the
+        terminal was closed before it was running again."""
         running = self.ag_state == adguard.ON
+        self._ag_hold_until = time.time() + 600
         if not adguard.open_terminal(self.ag.host, adguard.update_script(self.ag, running),
                                      "AdGuard: update"):
             QtWidgets.QMessageBox.information(self.window, "AdGuard", "No terminal app found. Run "
@@ -1331,6 +1447,10 @@ class TrayApp(QtCore.QObject if QtCore else object):
                 self.show_window()
 
     def _message_clicked(self) -> None:
+        if self._ag_prompt_start:
+            self._ag_prompt_start = False
+            self._adguard_terminal(self.ag.argv("start"))
+            return
         stale, self._stale_prompt = self._stale_prompt, None
         if stale and stale in self.stale:
             self.reconnect(stale)
