@@ -262,3 +262,29 @@ def test_wait_on_waits_for_it_to_come_up(setup):
     slept = []
     assert adguard_ads.wait_on(ag, 30, sleep=slept.append).state == adguard.ON
     assert len(slept) == 2
+
+
+def test_filter_missing_from_catalogue_is_info_not_a_fix(setup):
+    ag, _ = setup
+    del ag.filters["24"]                                   # this AdGuard has no Quick Fixes
+    k = by_key(adguard_ads.blocking_report(ag, ps=ps))
+    assert "Quick Fixes" not in k["filters"][0].detail
+    assert k["filters_absent"][0].result == INFO and "Quick Fixes" in k["filters_absent"][0].detail
+    adguard_ads.apply(ag, k["filters"][0], restart=False)   # URL Tracking only
+    k = by_key(adguard_ads.blocking_report(ag, ps=ps))
+    assert k["filters"][0].result == OK
+
+
+def test_filter_that_wont_turn_on_says_what_adguard_said(setup, monkeypatch):
+    ag, _ = setup
+    real = ag.run
+
+    def run(*args, timeout=30):
+        if args[:2] == ("filters", "add"):
+            ag.calls.append(args)
+            return adguard.Result(0, "Filter 24 is not available in this version")   # exit 0!
+        return real(*args, timeout=timeout)
+    monkeypatch.setattr(ag, "run", run)
+    c = by_key(adguard_ads.blocking_report(ag, ps=ps))["filters"][0]
+    with pytest.raises(adguard.AdGuardError, match="Still off: .*Quick Fixes.*not available"):
+        adguard_ads.apply(ag, c, restart=False)

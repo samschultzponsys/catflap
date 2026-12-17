@@ -3,6 +3,15 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 4.2
+
+- **"Why am I still seeing ads?" no longer insists on a filter list your AdGuard can't
+  turn on.** adguard-cli reports some failures with exit code 0, so "Turned on: AdGuard
+  Quick Fixes filter" could appear while the list stayed off, and the check kept asking.
+  CatFlap now reads the result back: a list that's still off is reported with what AdGuard
+  said, and a list that isn't in this AdGuard's catalogue at all is shown as information
+  instead of something to fix.
+
 ## 4.1
 
 - **"Why am I still seeing ads?": Fix all now turns on every filter list.** It looked the

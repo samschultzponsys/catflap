@@ -143,15 +143,14 @@ def _norm(title: str) -> str:
 
 
 def find(rows: list[Listed], title: str) -> Listed | None:
-    """The row for ``title``: by its id when AdGuard's id for it is known, else by name
-    (ignoring case, spacing and a trailing "filter")."""
-    fid = FILTER_IDS.get(title)
-    if fid:
-        hit = next((r for r in rows if r.id == fid), None)
-        if hit:
-            return hit
+    """The row for ``title``: by name (ignoring case, spacing and a trailing "filter"),
+    else by AdGuard's usual id for it."""
     t = _norm(title)
-    return next((r for r in rows if _norm(r.title) == t), None)
+    hit = next((r for r in rows if _norm(r.title) == t), None)
+    fid = FILTER_IDS.get(title)
+    if hit is None and fid:
+        hit = next((r for r in rows if r.id == fid), None)
+    return hit
 
 
 def _list(ag: AdGuard, *args: str) -> list[Listed]:
@@ -269,17 +268,29 @@ def blocking_report(ag: AdGuard, ps: Callable[[adguard.Host], set[str]] = runnin
             rep.add(key, title, OK, "On.")
 
     # 3. Filter lists
-    rows = _list(ag, "filters", "list", "--all") or _list(ag, "filters", "list")
+    catalog = _list(ag, "filters", "list", "--all")
+    installed = _list(ag, "filters", "list")
+    rows = catalog or installed
     if rows:
-        missing = [(t, why) for t, why in RECOMMENDED_FILTERS if not (find(rows, t) and find(rows, t).enabled)]
+        def on(title: str) -> bool:
+            return any(r is not None and r.enabled for r in (find(installed, title), find(catalog, title)))
+        # A list this AdGuard's catalogue doesn't have can't be turned on: say so, don't nag.
+        absent = [t for t, _ in RECOMMENDED_FILTERS
+                  if catalog and not on(t) and find(catalog, t) is None and find(installed, t) is None]
+        missing = [(t, why) for t, why in RECOMMENDED_FILTERS if not on(t) and t not in absent]
+        if absent:
+            rep.add("filters_absent", "Filter lists AdGuard doesn't offer here", INFO,
+                    "Not in this AdGuard's catalogue (adguard-cli filters list --all), so they "
+                    "can't be turned on: " + ", ".join(absent) + ".")
         if missing:
             names = "; ".join(f"{t} ({why})" for t, why in missing)
             rep.add("filters", "Filter lists", BAD,
                     f"Not on (the Windows app has them on): {names}.", fix="filters",
                     fix_label="Turn them on", target="|".join(t for t, _ in missing))
         else:
-            rep.add("filters", "Filter lists", OK,
-                    "AdGuard Base, Tracking Protection, URL Tracking and Quick Fixes are on.")
+            have = [t.replace("AdGuard ", "").replace(" filter", "") for t, _ in RECOMMENDED_FILTERS
+                    if t not in absent]
+            rep.add("filters", "Filter lists", OK, ", ".join(have) + " are on.")
         ua = find(rows, USEFUL_ADS)
         if ua and ua.enabled:
             rep.add("useful_ads", "Search ads", INFO,
@@ -402,13 +413,25 @@ def apply(ag: AdGuard, check: adguard.Check, restart: bool = True) -> str:
             if not fid:
                 raise AdGuardError(f"AdGuard doesn't offer '{title}' (adguard-cli filters list --all).")
             (enable if find(installed, title) else add).append(fid)
+        said = []
         for verb, ids in (("add", add), ("enable", enable)):
             if ids:
                 try:
-                    ag._act("filters", verb, *ids, timeout=300)
+                    said.append(clean(ag._act("filters", verb, *ids, timeout=300)).strip())
                 except AdGuardError as e:
                     raise AdGuardError(f"adguard-cli filters {verb} {' '.join(ids)} failed: {e}") from e
-        msg = "Turned on: " + ", ".join(t.split("|")) + "."
+        # adguard-cli reports many failures with exit code 0, so look at the result.
+        now = _list(ag, "filters", "list")
+        off = [title for title in t.split("|") if not ((r := find(now, title)) and r.enabled)]
+        done = [title for title in t.split("|") if title not in off]
+        if off:
+            print(f"catflap: filters still off after adding: {off}; adguard-cli said {said!r}",
+                  file=sys.stderr)
+            raise AdGuardError(
+                ("Turned on: " + ", ".join(done) + ". " if done else "")
+                + "Still off: " + ", ".join(off) + ". AdGuard said: “"
+                + (" ".join(x for x in said if x)[:300] or "nothing") + "”.")
+        msg = "Turned on: " + ", ".join(done) + "."
     elif f == "filter_off":
         r = find(_list(ag, "filters", "list"), t)
         if r is None:
