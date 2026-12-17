@@ -805,6 +805,21 @@ class NssStore:
     flatpak: bool
     chromium: bool
     browser: bool = True     # AdGuard filters browsers' HTTPS by default; other apps not
+    exists: bool = True      # False: a Chrome-family browser without ~/.pki/nssdb yet
+
+
+# Chrome-family profile folders: the browser reads ~/.pki/nssdb (in a Flatpak, the app's
+# own ~/.var/app/<id>/.pki/nssdb) but newer versions don't create it until needed, so a
+# browser can be installed and used with no certificate database to add AdGuard to.
+CHROMIUM_PROFILES = (
+    ("~/.config/google-chrome", "Google Chrome"), ("~/.config/google-chrome-beta", "Google Chrome Beta"),
+    ("~/.config/google-chrome-unstable", "Google Chrome Dev"), ("~/.config/chromium", "Chromium"),
+    ("~/.config/BraveSoftware/Brave-Browser", "Brave"), ("~/.config/microsoft-edge", "Microsoft Edge"),
+    ("~/.config/vivaldi", "Vivaldi"), ("~/.config/opera", "Opera"),
+)
+CHROMIUM_FLATPAKS = ("com.google.Chrome", "org.chromium.Chromium", "com.brave.Browser",
+                     "com.microsoft.Edge", "com.vivaldi.Vivaldi", "com.opera.Opera",
+                     "io.github.ungoogled_software.ungoogled_chromium")
 
 
 def nss_stores(host: Host) -> list[NssStore]:
@@ -829,6 +844,17 @@ def nss_stores(host: Host) -> list[NssStore]:
                 prof = os.path.basename(d)
                 label += f" · profile {prof.split('.', 1)[-1] if '.' in prof else prof}"
             out.append(NssStore(d, label, fp, chromium, browser))
+    home = str(host.home())
+    native = os.path.join(home, ".pki", "nssdb")
+    if native not in seen:
+        found = [name for pat, name in CHROMIUM_PROFILES if host.glob([pat])]
+        if found:
+            out.append(NssStore(native, ", ".join(found), False, True, True, exists=False))
+    for app in CHROMIUM_FLATPAKS:
+        d = os.path.join(home, ".var", "app", app, ".pki", "nssdb")
+        if d not in seen and host.glob([f"~/.var/app/{app}/config"]):
+            out.append(NssStore(d, FLATPAK_NAMES.get(app, f"{app} (Flatpak)"), True, True, True,
+                                exists=False))
     return out
 
 
@@ -849,6 +875,8 @@ def p11kit_wired(host: Host) -> bool:
 
 def store_has(host: Host, store: NssStore, ca) -> bool | None:
     """Is ``ca`` in this NSS database? None if we can't tell."""
+    if not store.exists:
+        return False
     certutil = host.which("certutil")
     if certutil:
         r = host.run([certutil, "-L", "-d", f"sql:{store.path}"], timeout=15)
@@ -1026,7 +1054,12 @@ def https_report(ag: AdGuard, gateways: dict[str, dict] | None = None,
                     "filtering for this app.", fix="nss" if certutil else "",
                     fix_label="Add anyway", target=s.path)
         else:
-            why = ("Flatpak apps don't see the system certificates." if s.flatpak else
+            why = ("It has no certificate list of its own yet (" + s.path.replace(str(host.home()), "~")
+                   + "): Add creates one. Chrome-family browsers don't trust the system's."
+                   if not s.exists else
+                   "Chrome-family browsers only trust their own list, not the system's."
+                   if s.chromium and not s.flatpak else
+                   "Flatpak apps don't see the system certificates." if s.flatpak else
                    "Fix the system certificates above first." if uses_system else
                    "This browser keeps its own certificate list.")
             rep.add("nss", s.name, BAD, f"Not trusted: sites show certificate errors. {why}"
@@ -1087,6 +1120,14 @@ def fix_nss(host: Host, store_path: str, pem_file: str) -> None:
     if not certutil:
         raise AdGuardError("'certutil' isn't installed: install nss-tools (Fedora) or "
                            "libnss3-tools (Debian/Ubuntu) and try again.")
+    db = f"sql:{store_path}"
+    if host.run([certutil, "-L", "-d", db], timeout=15).rc != 0:
+        # No database yet (Chrome creates it only when needed): make an empty one, which
+        # Chrome then reads at its next start.
+        host.run(["mkdir", "-p", "-m", "0700", store_path], timeout=15)
+        r = host.run([certutil, "-N", "--empty-password", "-d", db], timeout=30)
+        if r.rc != 0:
+            raise AdGuardError(r.text or f"couldn't create {store_path} (exit {r.rc})")
     r = host.run([certutil, "-A", "-n", CA_NICK, "-t", "C,,", "-i", pem_file,
                   "-d", f"sql:{store_path}"], timeout=30)
     if r.rc != 0:

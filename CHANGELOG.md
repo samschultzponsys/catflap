@@ -3,6 +3,16 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 4.5
+
+- **Fixed: Chrome still showed "Your connection is not private" while both AdGuard checks
+  said everything was fine.** Newer Chrome doesn't create its certificate list
+  (`~/.pki/nssdb`) until it needs one, so CatFlap didn't see Chrome at all and had nowhere
+  to add AdGuard's certificate. CatFlap now finds Chrome, Chromium, Brave, Edge, Vivaldi and
+  Opera from their profile folders (native and Flatpak), reports them as not trusting
+  AdGuard, and *Add* creates the list and adds the certificate. Restart the browser
+  afterwards (close every window).
+
 ## 4.4
 
 - **Fixed: "Your connection is not private" (NET::ERR_CERT_AUTHORITY_INVALID) on every site

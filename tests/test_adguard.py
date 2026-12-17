@@ -603,3 +603,32 @@ def test_refresh_filters_starts_adguard_again():
     assert not res.running
     ag = _FakeAg([on], text="Done\n\n> AdGuard CLI v1.6.0 is now available\n")
     assert adguard.refresh_filters(ag, sleep=lambda s: None).update == "1.6.0"
+
+
+# ============================================================ Chrome without ~/.pki/nssdb
+def test_chrome_without_a_certificate_db_is_found_and_untrusted(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".config/google-chrome/Default").mkdir(parents=True)
+    (home / ".var/app/com.google.Chrome/config/google-chrome").mkdir(parents=True)
+    host = adguard.Host(flatpak=False)
+    monkeypatch.setattr(host, "home", lambda: home)
+    stores = adguard.nss_stores(host)
+    native = [s for s in stores if s.path == str(home / ".pki/nssdb")]
+    flat = [s for s in stores if "com.google.Chrome" in s.path]
+    assert native and not native[0].exists and native[0].chromium and native[0].name == "Google Chrome"
+    assert flat and flat[0].flatpak and not flat[0].exists
+    assert adguard.store_has(host, native[0], object()) is False
+
+
+def test_fix_nss_creates_a_missing_db(monkeypatch):
+    host = adguard.Host(flatpak=False)
+    ran = []
+    monkeypatch.setattr(host, "which", lambda n: "/usr/bin/certutil")
+
+    def run(cmd, timeout=30, **kw):
+        ran.append(cmd)
+        return adguard.Result(255 if cmd[1] == "-L" else 0, "")
+    monkeypatch.setattr(host, "run", run)
+    adguard.fix_nss(host, "/h/.pki/nssdb", "/tmp/ca.pem")
+    assert [c[1] for c in ran] == ["-L", "-p", "-N", "-A"]
+    assert ran[1][0] == "mkdir"
