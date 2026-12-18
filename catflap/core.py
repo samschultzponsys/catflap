@@ -196,10 +196,15 @@ class Manager:
             return None
 
     def check_gateway_keys(self, today: _dt.date | None = None,
-                           test: bool = True) -> dict[str, str]:
+                           test: bool | set[str] = True) -> dict[str, str]:
         """Problems with gateways' API keys, by gateway: expired or expiring soon (from the
         date the user gave), or refused by the gateway right now (asked with a harmless
-        read). Network failures aren't reported: they say nothing about the key."""
+        read). Network failures aren't reported: they say nothing about the key.
+
+        ``test``: ask every gateway (True), none (False) or only those named. The tray only
+        asks gateways it can surely reach (their site is connected): away from the site,
+        whatever answers at the gateway's address can refuse the request, which says nothing
+        about the key."""
         today = today or _dt.date.today()
         out: dict[str, str] = {}
         for name, cfg in self.store.gateways().items():
@@ -214,7 +219,7 @@ class Manager:
                 if left <= self.KEY_WARN_DAYS:
                     out[name] = (f"its API key expires {'today' if left == 0 else 'tomorrow' if left == 1 else f'in {left} days'}"
                                  f" ({exp.isoformat()})")
-            if not test:
+            if not test or (not isinstance(test, bool) and name not in test):
                 continue
             try:
                 self.driver(name).list_sites()

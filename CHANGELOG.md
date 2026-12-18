@@ -3,6 +3,15 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 4.6
+
+- **Fixed: "refused the API key" warnings at start-up for sites you weren't connected to.**
+  CatFlap tested each gateway's API key 90 seconds after starting; away from the site,
+  whatever answered at the gateway's address could refuse the request, which said nothing
+  about the key. The live test now only runs for gateways whose site is connected (and 30
+  seconds after you connect one). Expiry-date warnings (from the date you entered) are
+  unchanged, and `catflap gateway check-keys` still tests every gateway.
+
 ## 4.5
 
 - **Fixed: Chrome still showed "Your connection is not private" while both AdGuard checks

@@ -692,7 +692,14 @@ class TrayApp(QtCore.QObject if QtCore else object):
     def check_gateway_keys(self) -> None:
         if self.quitting or not self.m.store.gateways():
             return
-        run_bg(self.m.check_gateway_keys, self._gateway_keys_checked)
+        reachable = self._reachable_gateways()
+        run_bg(lambda: self.m.check_gateway_keys(test=reachable), self._gateway_keys_checked)
+
+    def _reachable_gateways(self) -> set[str]:
+        """Gateways whose site is connected: only these are asked whether their API key still
+        works (elsewhere a refusal can come from whatever answers at that address)."""
+        return {p.gateway for n, p in self.profiles.items() if p.gateway
+                and (st := self.status.get(n)) is not None and st.active}
 
     def _gateway_keys_checked(self, problems, err) -> None:
         if err or not problems:
@@ -1546,6 +1553,9 @@ class TrayApp(QtCore.QObject if QtCore else object):
         if err and offer_wireguard_install(self.window, err, self.m.backend):
             self.toggle(name)                       # WireGuard installed: try again
             return
+        if connecting and not err and p is not None and p.gateway:
+            # Connected to a gateway's site: now its API key can be checked for real.
+            QtCore.QTimer.singleShot(30_000, self.check_gateway_keys)
         if err:
             self.errors[name] = friendly_error(err)
             self.tray.showMessage(f"CatFlap: {label}", self.errors[name], QtWidgets.QSystemTrayIcon.Critical)

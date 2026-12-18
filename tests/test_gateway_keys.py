@@ -53,3 +53,16 @@ def test_cli(manager, monkeypatch, capsys):
     assert manager.key_expiry("home-gw") == dt.date(2099, 1, 31)
     assert cli(["gateway", "check-keys"], manager=manager) == 0
     assert "API key OK (expires 2099-01-31)" in capsys.readouterr().out
+
+
+def test_only_reachable_gateways_are_asked(manager, monkeypatch):
+    asked = []
+
+    class D:
+        def list_sites(self):
+            asked.append(1)
+            raise HttpError(401, "Unauthorized", "/x")
+    monkeypatch.setattr(manager, "driver", lambda name: D())
+    assert manager.check_gateway_keys(TODAY, test=set()) == {}      # site not connected
+    assert asked == []
+    assert "home-gw" in manager.check_gateway_keys(TODAY, test={"home-gw"})
