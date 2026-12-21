@@ -281,6 +281,21 @@ def blocking_report(ag: AdGuard, ps: Callable[[adguard.Host], set[str]] = runnin
     #    site shows "Your connection is not private".
     trust_row(ag, rep, st)
 
+    # 0b. Starting with the computer (AdGuard for Windows does; adguard-cli only with its
+    #     boot service, and in automatic mode it needs root to start at all)
+    try:
+        svc = adguard.service_installed(host)
+    except Exception:  # noqa: BLE001
+        svc = None
+    if svc is True:
+        rep.add("service", "Starts with the computer", OK, "AdGuard's boot service is installed.")
+    elif svc is False:
+        rep.add("service", "Starts with the computer", BAD,
+                "AdGuard's boot service isn't installed, so after every restart nothing blocks ads "
+                "until AdGuard is started by hand (in automatic mode that needs your password). "
+                "Installing it asks for your password once.",
+                fix="service", fix_label="Start it with the computer")
+
     # 1. Proxy mode
     mode = ag.proxy_mode()
     auto = st.details.get("auto")
@@ -456,6 +471,8 @@ def apply(ag: AdGuard, check: adguard.Check, restart: bool = True) -> str:
                                    + ", ".join(s.name for s in missing))
                 + ", so every site would show \"Your connection is not private\". Fix "
                 "\"Browsers trust AdGuard's certificate\" first.")
+    if f == "service":
+        return adguard.install_service(ag)
     if f == "start":
         ag.start()
         st = wait_on(ag)

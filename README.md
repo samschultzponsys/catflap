@@ -862,8 +862,13 @@ Nothing appears if it isn't installed.
   minutes (AdGuard can take a while at boot), then says what `adguard-cli start` reported,
   retries every 10 minutes, and clicking the notification opens a terminal running
   `adguard-cli start`. In automatic mode AdGuard needs root to start; without AdGuard's own
-  boot service (*Start AdGuard when the computer starts…*) that means a password, which
-  CatFlap can't type for you, so it tells you at once. Turning AdGuard off in CatFlap
+  boot service that means a password every time.
+- **Start AdGuard when the computer starts…** installs AdGuard's boot service
+  (`adguard-cli install-service`) in the background, asking for your password once in a
+  window, then checks it's installed and AdGuard is running. CatFlap offers it once (a
+  notification you can click) when the service is missing, the "AdGuard isn't running"
+  warning's click does it, and *Why am I still seeing ads?* has a *Starts with the
+  computer* row that Fix all includes. Turning AdGuard off in CatFlap
   is respected until you turn it back on.
 
 **Why am I still seeing ads?** (`catflap adguard ads-check`). AdGuard for Linux comes with

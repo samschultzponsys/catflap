@@ -69,6 +69,7 @@ SHOW_KEY = "adguard_show"                  # show the shield on the tray icon (d
 PAUSE_KEY = "adguard_paused_until"         # epoch seconds; -1 = until resumed; absent = not paused
 KEEP_ON_KEY = "adguard_keep_on"            # restart AdGuard when it stops by itself (default on)
 WANTED_KEY = "adguard_wanted"              # "on" / "off": what you last chose (or saw running)
+SERVICE_OFFERED_KEY = "adguard_service_offered"
 FILTERS_AT_KEY = "adguard_filters_updated" # epoch seconds of the last daily filter update
 FILTER_UPDATE_S = 24 * 3600
 FOREVER = -1
@@ -548,6 +549,27 @@ def service_installed(host: Host) -> bool | None:
             if any("adguard" in line.lower() for line in r.out.splitlines()):
                 return True
     return False if seen else None
+
+
+def install_service(ag: "AdGuard", sleep: Callable[[float], Any] = time.sleep) -> str:
+    """Install AdGuard's own boot service (``adguard-cli install-service``), so AdGuard
+    starts with the computer, as root, before anyone logs in. Asks for the password once
+    (graphically, through SUDO_ASKPASS; NeedsTerminal if there's no way to ask). Checks
+    the service is there afterwards, and that AdGuard is running."""
+    said = split_notice(ag._act("install-service", timeout=300))[0].strip()
+    if service_installed(ag.host) is False:
+        raise AdGuardError("AdGuard's boot service still isn't installed. AdGuard said: “"
+                           + (said[:300] or "nothing") + "”")
+    st = ag.status()
+    if st.state != ON:
+        try:
+            ag.start()
+        except AdGuardError:
+            pass
+        st = wait_running(ag, 30, sleep)
+    return ("AdGuard now starts with the computer"
+            + (" and is running." if st.state == ON else
+               ", but it isn't running yet: restart the computer, or turn it on from CatFlap."))
 
 
 def filters_due(settings: dict, now: float) -> bool:

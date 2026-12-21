@@ -633,3 +633,15 @@ def test_fix_nss_creates_a_missing_db(monkeypatch):
     adguard.fix_nss(host, "/h/.pki/nssdb", "/tmp/ca.pem")
     assert [c[1] for c in ran] == ["-L", "-p", "-N", "-A"]
     assert ran[1][0] == "mkdir"
+
+
+def test_install_service_checks_and_starts(monkeypatch):
+    ag = _FakeAg([adguard.OFF])
+    ag._act = lambda *a, **k: "Service installed"
+    monkeypatch.setattr(adguard, "service_installed", lambda host: True)
+    ag.host = None
+    assert adguard.install_service(ag, sleep=lambda s: None).endswith("is running.")
+    assert ag.started == 1
+    monkeypatch.setattr(adguard, "service_installed", lambda host: False)
+    with pytest.raises(adguard.AdGuardError, match="still isn't installed.*Service installed"):
+        adguard.install_service(ag, sleep=lambda s: None)

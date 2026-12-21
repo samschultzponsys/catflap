@@ -112,6 +112,7 @@ def trusted(monkeypatch):
     state = {"missing": []}
     monkeypatch.setattr(adguard, "find_ca", lambda ag, st=None, *a, **k: object())
     monkeypatch.setattr(adguard, "untrusting_browsers", lambda host, ca: list(state["missing"]))
+    monkeypatch.setattr(adguard, "service_installed", lambda host: state.get("service", True))
     return state
 
 
@@ -344,3 +345,15 @@ def test_chrome_doesnt_count_on_the_system_store():
     assert not adguard.uses_system_store(chrome, True)
     assert not adguard.uses_system_store(flat, True)
     assert not adguard.uses_system_store(firefox, False)
+
+
+def test_boot_service_row_and_fix(setup, trusted, monkeypatch):
+    ag, _ = setup
+    trusted["service"] = False
+    rep = adguard_ads.blocking_report(ag, ps)
+    row = by_key(rep)["service"][0]
+    assert row.result == BAD and row.fix == "service"
+    monkeypatch.setattr(adguard, "install_service", lambda a: "AdGuard now starts with the computer")
+    assert "starts with the computer" in adguard_ads.apply(ag, row)
+    trusted["service"] = True
+    assert by_key(adguard_ads.blocking_report(ag, ps))["service"][0].result == OK

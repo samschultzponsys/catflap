@@ -1209,5 +1209,11 @@ def test_tray_watchdog_says_why_adguard_wont_start(qapp, manager, monkeypatch):
     wait_for(qapp, lambda: shown)
     title, text = shown[0]
     assert title == "AdGuard isn't running"
-    assert "password" in text and "Start AdGuard when the computer starts" in text
-    assert app._ag_prompt_start
+    assert "password" in text and "start with the computer" in text
+    assert app._ag_prompt_service and not app._ag_prompt_start
+    installed = []
+    monkeypatch.setattr(adguard, "install_service", lambda a: installed.append(1) or
+                        "AdGuard now starts with the computer and is running")
+    app._message_clicked()                               # the click installs the boot service
+    wait_for(qapp, lambda: installed and not app.ag_busy)
+    assert app.settings[adguard.SERVICE_OFFERED_KEY] is True

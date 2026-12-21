@@ -3,6 +3,19 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 4.8
+
+- **AdGuard starts with the computer, set up in one click.** The fix for AdGuard not
+  running after a reboot is AdGuard's own boot service; CatFlap now installs it for you
+  (`adguard-cli install-service`, with one password prompt in a window, or a terminal if
+  there's no way to ask in a window), checks it's installed, and starts AdGuard. It's
+  offered:
+  - once, as a notification, when AdGuard is on but its boot service is missing;
+  - by clicking the "AdGuard isn't running" warning;
+  - as *Starts with the computer* in *Why am I still seeing ads?* (Fix all includes it);
+  - from *AdGuard menu → Start AdGuard when the computer starts…*, which no longer needs a
+    terminal.
+
 ## 4.7
 
 - **"AdGuard is off… The AdGuard proxy server is not running" after a fresh boot: clearer,

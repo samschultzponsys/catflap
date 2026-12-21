@@ -537,6 +537,8 @@ class TrayApp(QtCore.QObject if QtCore else object):
         self._ag_restart_failures = 0
         self._ag_hold_until = 0.0            # an update in a terminal stops it on purpose
         self._ag_prompt_start = False        # a notification click starts it in a terminal
+        self._ag_prompt_service = False      # a notification click installs its boot service
+        self._ag_service_checked = False
         self._ag_refreshing = False
         self._started_at = time.time()
         self.settings = self.m.store.settings()
@@ -1009,6 +1011,11 @@ class TrayApp(QtCore.QObject if QtCore else object):
                 st.state, self.settings, time.time(), self._ag_restart_try,
                 self._ag_restart_failures, self._ag_hold_until)):
             self._adguard_autostart()
+        if (st.state == adguard.ON and not self._ag_service_checked
+                and self.settings.get(adguard.KEEP_ON_KEY, True)
+                and not self.settings.get(adguard.SERVICE_OFFERED_KEY)
+                and time.time() - self._started_at > 180):
+            self._adguard_offer_service()
         if (st.state in (adguard.ON, adguard.OFF) and not self._ag_refreshing
                 and adguard.filters_due(self.settings, time.time())
                 and time.time() - self._started_at > 120):
@@ -1047,22 +1054,67 @@ class TrayApp(QtCore.QObject if QtCore else object):
                 self._ag_restart_failures = max(self._ag_restart_failures, adguard.RESTART_TRIES - 1)
             self._ag_restart_failures += 1
             if self._ag_restart_failures == adguard.RESTART_TRIES:
-                self._ag_prompt_start = True
                 hint = ""
                 if res is not None and res.needs_password:
                     hint = " It needs your password to start, which it can't ask for here."
                 if service is False:
-                    hint += (" To have AdGuard start with the computer, use AdGuard menu → "
-                             "Start AdGuard when the computer starts….")
+                    self._ag_prompt_service = True
+                    action = (" Click to make AdGuard start with the computer from now on (asks "
+                              "for your password once).")
+                else:
+                    self._ag_prompt_start = True
+                    action = " Click to start it in a terminal and see why."
                 self.tray.showMessage(
                     "AdGuard isn't running", "CatFlap couldn't start AdGuard"
-                    + (f": {why}" if why else "") + "." + hint + " Click to start it in a "
-                    "terminal and see why. CatFlap keeps trying every 10 minutes.",
+                    + (f": {why}" if why else "") + "." + hint + action
+                    + " CatFlap keeps trying every 10 minutes.",
                     QtWidgets.QSystemTrayIcon.Warning, 20000)
             self.poll_adguard()
 
         self.ag_busy = True
         run_bg(work, done)
+
+    def adguard_install_service(self) -> None:
+        """Make AdGuard start with the computer: its own boot service, installed in the
+        background with a graphical password prompt (a terminal if there's no way to ask)."""
+        if self.ag_busy:
+            return
+        self.ag_busy = True
+        self.tray.showMessage("AdGuard", "Making AdGuard start with the computer. Enter your "
+                              "password if asked…", QtWidgets.QSystemTrayIcon.Information, 5000)
+
+        def done(msg, err):
+            self.ag_busy = False
+            if isinstance(err, adguard.NeedsTerminal):
+                self._adguard_terminal(err.argv)
+            elif err:
+                self.tray.showMessage("AdGuard", "Couldn't make AdGuard start with the computer: "
+                                      + friendly_error(err), QtWidgets.QSystemTrayIcon.Warning, 15000)
+            else:
+                self._ag_restart_failures = 0
+                self.set_setting(adguard.SERVICE_OFFERED_KEY, True)
+                self.tray.showMessage("AdGuard", msg + ".", QtWidgets.QSystemTrayIcon.Information, 6000)
+            self.poll_adguard()
+
+        run_bg(lambda: adguard.install_service(self.ag), done)
+
+    def _adguard_offer_service(self) -> None:
+        """Once: AdGuard is wanted on but won't start by itself after a restart. Offer the fix."""
+        self._ag_service_checked = True
+        host = self.ag.host
+
+        def done(svc, err):
+            if svc is False and not self.settings.get(adguard.SERVICE_OFFERED_KEY):
+                self.set_setting(adguard.SERVICE_OFFERED_KEY, True)
+                self._ag_prompt_service = True
+                self.tray.showMessage(
+                    "AdGuard won't start by itself after a restart",
+                    "AdGuard's boot service isn't installed, so after every restart ads aren't "
+                    "blocked until AdGuard is started (in automatic mode, with your password). "
+                    "Click to make it start with the computer (asks for your password once). "
+                    "Also in the AdGuard menu.", QtWidgets.QSystemTrayIcon.Information, 20000)
+
+        run_bg(lambda: adguard.service_installed(host), done)
 
     def set_adguard_keep_on(self, on: bool) -> None:
         self.set_setting(adguard.KEEP_ON_KEY, bool(on))
@@ -1188,8 +1240,7 @@ class TrayApp(QtCore.QObject if QtCore else object):
         menu.addAction("Connect the AdGuard browser extension",
                        lambda: self.adguard_output("Browser extension", self.ag.install_browser_integration))
         menu.addAction("License information", lambda: self.adguard_output("License", self.ag.license))
-        menu.addAction("Start AdGuard when the computer starts…",
-                       lambda: self._adguard_terminal(self.ag.argv("install-service")))
+        menu.addAction("Start AdGuard when the computer starts…", self.adguard_install_service)
         menu.addAction("Run AdGuard setup in a terminal…",
                        lambda: self._adguard_terminal(self.ag.argv("configure")))
         keep = menu.addAction("Keep AdGuard on (start it again if it stops)")
@@ -1468,6 +1519,10 @@ class TrayApp(QtCore.QObject if QtCore else object):
                 self.show_window()
 
     def _message_clicked(self) -> None:
+        if self._ag_prompt_service:
+            self._ag_prompt_service = False
+            self.adguard_install_service()
+            return
         if self._ag_prompt_start:
             self._ag_prompt_start = False
             self._adguard_terminal(self.ag.argv("start"))

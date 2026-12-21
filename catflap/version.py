@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-__version__ = "4.7"
+__version__ = "4.8"
 
 _VERSION_RE = re.compile(r"^v?(\d+)\.(\d)$")
 
