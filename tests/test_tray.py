@@ -1191,3 +1191,23 @@ def test_dead_tunnel_warns_and_reconnects(qapp, manager, backend, monkeypatch):
     clock[0] += 200
     app._polled((profiles, {"home": TunnelStatus(True, 100, 900)}, None, None), None)
     wait_for(qapp, lambda: asked == ["home", "home"])
+
+
+@linux_only
+def test_tray_watchdog_says_why_adguard_wont_start(qapp, manager, monkeypatch):
+    from catflap import adguard
+    ag = FakeAdGuard("off")
+    ag.fail_start = adguard.NeedsTerminal(["adguard-cli", "start"], "sudo: a password is required")
+    monkeypatch.setattr(adguard, "service_installed", lambda host: False)
+    app = tray.TrayApp(qapp, manager, adguard_cli=ag)
+    app.timer.stop()
+    shown = []
+    monkeypatch.setattr(app.tray, "showMessage", lambda *a, **k: shown.append((a[0], a[1])))
+    app.settings[adguard.FILTERS_AT_KEY] = time.time()
+    app.settings[adguard.WANTED_KEY] = "on"             # it was on before this boot
+    wait_for(qapp, lambda: not app._ag_polling)
+    wait_for(qapp, lambda: shown)
+    title, text = shown[0]
+    assert title == "AdGuard isn't running"
+    assert "password" in text and "Start AdGuard when the computer starts" in text
+    assert app._ag_prompt_start

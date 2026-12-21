@@ -3,6 +3,20 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 4.7
+
+- **"AdGuard is off… The AdGuard proxy server is not running" after a fresh boot: clearer,
+  and less eager.** `adguard-cli start` often exits "successfully" when it fails, and
+  CatFlap showed AdGuard's status instead of what `start` said. Now:
+  - CatFlap keeps trying every minute for 5 minutes before warning (AdGuard can take a
+    while to come up at boot), and waits 30 seconds for each start instead of 15;
+  - the warning quotes what `adguard-cli start` printed, and every failed try is written to
+    CatFlap's log (included in *Copy diagnostics*);
+  - if AdGuard needs your password to start (automatic mode needs root), it says so at
+    once, and if AdGuard's boot service isn't installed it points to *Start AdGuard when
+    the computer starts…*, which is what makes AdGuard start by itself after a reboot;
+  - the warning is titled "AdGuard isn't running" (it hadn't stopped, it hadn't started).
+
 ## 4.6
 
 - **Fixed: "refused the API key" warnings at start-up for sites you weren't connected to.**

@@ -1024,27 +1024,41 @@ class TrayApp(QtCore.QObject if QtCore else object):
         ag = self.ag
 
         def work():
-            ag.start()
-            return adguard.wait_running(ag, 15)
+            res = adguard.try_start(ag)
+            service = None if res.running else adguard.service_installed(ag.host)
+            return res, service
 
-        def done(st, err):
+        def done(out, err):
             self.ag_busy = False
-            if st is not None and st.state == adguard.ON:
+            res, service = out if out else (None, None)
+            if res is not None and res.running:
+                if self._ag_restart_failures or time.time() - self._started_at > 300:
+                    self.tray.showMessage("AdGuard", "AdGuard wasn't running. CatFlap started it.",
+                                          QtWidgets.QSystemTrayIcon.Information, 4000)
                 self._ag_restart_failures = 0
-                self.tray.showMessage("AdGuard", "AdGuard had stopped. CatFlap started it again.",
-                                      QtWidgets.QSystemTrayIcon.Information, 4000)
-            else:
-                # A password prompt can't be answered in the background: back off at once.
-                self._ag_restart_failures += 3 if isinstance(err, adguard.NeedsTerminal) else 1
-                if self._ag_restart_failures in (3, 4):
-                    self._ag_prompt_start = True
-                    why = friendly_error(err) if err else adguard.split_notice(
-                        st.text if st else "")[0][:200]
-                    self.tray.showMessage(
-                        "AdGuard is off", "AdGuard stopped and CatFlap couldn't start it again"
-                        + (f" ({why})" if why else "") + ". Click to start it in a terminal and "
-                        "see why. CatFlap keeps trying every 10 minutes.",
-                        QtWidgets.QSystemTrayIcon.Warning, 15000)
+                self.poll_adguard()
+                return
+            said = adguard.split_notice(res.said)[0].strip() if res else ""
+            why = friendly_error(err) if err else (said.splitlines()[0][:200] if said else "")
+            print(f"catflap: couldn't start AdGuard (try {self._ag_restart_failures + 1}): "
+                  f"{said or err or 'no output, and it is not running'}", file=sys.stderr)
+            # A password prompt can't be answered in the background: say so at once.
+            if res is not None and res.needs_password:
+                self._ag_restart_failures = max(self._ag_restart_failures, adguard.RESTART_TRIES - 1)
+            self._ag_restart_failures += 1
+            if self._ag_restart_failures == adguard.RESTART_TRIES:
+                self._ag_prompt_start = True
+                hint = ""
+                if res is not None and res.needs_password:
+                    hint = " It needs your password to start, which it can't ask for here."
+                if service is False:
+                    hint += (" To have AdGuard start with the computer, use AdGuard menu → "
+                             "Start AdGuard when the computer starts….")
+                self.tray.showMessage(
+                    "AdGuard isn't running", "CatFlap couldn't start AdGuard"
+                    + (f": {why}" if why else "") + "." + hint + " Click to start it in a "
+                    "terminal and see why. CatFlap keeps trying every 10 minutes.",
+                    QtWidgets.QSystemTrayIcon.Warning, 20000)
             self.poll_adguard()
 
         self.ag_busy = True

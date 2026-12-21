@@ -857,9 +857,13 @@ Nothing appears if it isn't installed.
   AdGuard on* and *Show AdGuard's shield on the tray icon*.
 - **Keep AdGuard on (start it again if it stops)**, on by default: if AdGuard stops without
   you turning it off or pausing it in CatFlap (an update, a crash, another program),
-  CatFlap starts it again within a minute and tells you. If it can't (it needs your
-  password, or keeps failing), it says why, retries every 10 minutes, and clicking the
-  notification opens a terminal running `adguard-cli start`. Turning AdGuard off in CatFlap
+  CatFlap starts it again within a minute. This also covers start-up: if AdGuard was on
+  before you restarted the computer, CatFlap starts it. It keeps trying every minute for 5
+  minutes (AdGuard can take a while at boot), then says what `adguard-cli start` reported,
+  retries every 10 minutes, and clicking the notification opens a terminal running
+  `adguard-cli start`. In automatic mode AdGuard needs root to start; without AdGuard's own
+  boot service (*Start AdGuard when the computer starts…*) that means a password, which
+  CatFlap can't type for you, so it tells you at once. Turning AdGuard off in CatFlap
   is respected until you turn it back on.
 
 **Why am I still seeing ads?** (`catflap adguard ads-check`). AdGuard for Linux comes with

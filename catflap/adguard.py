@@ -508,8 +508,46 @@ def should_restart(raw: str, settings: dict, now: float, last_try: float, failur
         return False
     if now < hold_until:
         return False
-    gap = 60 if failures < 3 else 600
+    gap = 60 if failures < RESTART_TRIES else 600
     return now - last_try >= gap
+
+
+RESTART_TRIES = 5          # every minute this often (start-up can take a while), then every 10
+
+
+@dataclass
+class StartTry:
+    running: bool
+    said: str = ""            # what ``adguard-cli start`` printed (it often exits 0 on failure)
+    needs_password: bool = False
+
+
+def try_start(ag: "AdGuard", wait: float = 30, sleep: Callable[[float], Any] = time.sleep) -> StartTry:
+    """Start AdGuard in the background and say how it went. Automatic mode needs root to
+    set up its traffic redirection; without AdGuard's boot service that means a password
+    prompt, which can't be answered here."""
+    try:
+        said = ag.start()
+    except NeedsTerminal as e:
+        return StartTry(False, e.output, True)
+    except AdGuardError as e:
+        return StartTry(False, str(e))
+    st = wait_running(ag, wait, sleep)
+    said = (said or "").strip()
+    return StartTry(st.state == ON, said, st.state != ON and _needs_terminal(said))
+
+
+def service_installed(host: Host) -> bool | None:
+    """Is AdGuard's own boot service ('adguard-cli install-service') installed? None if
+    systemd can't be asked."""
+    seen = False
+    for scope in ([], ["--user"]):
+        r = host.run(["systemctl", *scope, "list-unit-files", "--no-legend", "--no-pager"], timeout=15)
+        if r.rc == 0:
+            seen = True
+            if any("adguard" in line.lower() for line in r.out.splitlines()):
+                return True
+    return False if seen else None
 
 
 def filters_due(settings: dict, now: float) -> bool:

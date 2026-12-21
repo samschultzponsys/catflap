@@ -537,8 +537,9 @@ def test_watchdog_restarts_only_when_wanted():
     assert adguard.should_restart(off, s, 1000, 0, 0)
     assert not adguard.should_restart(on, s, 1000, 0, 0)
     assert not adguard.should_restart(off, s, 1000, 970, 0)          # tried 30 s ago
-    assert not adguard.should_restart(off, s, 1000, 600, 3)          # backing off after 3 fails
-    assert adguard.should_restart(off, s, 1300, 600, 3)
+    assert not adguard.should_restart(off, s, 1000, 600, 5)          # backing off after 5 fails
+    assert adguard.should_restart(off, s, 1300, 600, 5)
+    assert adguard.should_restart(off, s, 1000, 900, 4)               # still every minute
     assert not adguard.should_restart(off, s, 1000, 0, 0, hold_until=1200)   # an update runs
     s[adguard.PAUSE_KEY] = 2000
     assert not adguard.should_restart(off, s, 1000, 0, 0)            # paused in CatFlap
