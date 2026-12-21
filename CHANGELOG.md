@@ -3,6 +3,18 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 4.9
+
+- **Fixed: clicking CatFlap's AdGuard notifications did nothing.** On Linux, KDE and
+  GNOME often don't tell Qt apps (least of all Flatpaks) that a notification was clicked.
+  Notifications that need you to act now have a real button (sent over D-Bus, and CatFlap
+  listens for it), and the same action stays in the tray menu, under AdGuard, with a ⚠,
+  until AdGuard is running again.
+- **AdGuard's boot service is installed without asking first.** When AdGuard won't start
+  and its boot service is missing, or CatFlap notices the service is missing while AdGuard
+  is on, CatFlap installs it straight away; you only type your password in the window that
+  appears (once).
+
 ## 4.8
 
 - **AdGuard starts with the computer, set up in one click.** The fix for AdGuard not

@@ -1194,11 +1194,14 @@ def test_dead_tunnel_warns_and_reconnects(qapp, manager, backend, monkeypatch):
 
 
 @linux_only
-def test_tray_watchdog_says_why_adguard_wont_start(qapp, manager, monkeypatch):
+def test_tray_watchdog_installs_the_boot_service_when_missing(qapp, manager, monkeypatch):
     from catflap import adguard
     ag = FakeAdGuard("off")
     ag.fail_start = adguard.NeedsTerminal(["adguard-cli", "start"], "sudo: a password is required")
     monkeypatch.setattr(adguard, "service_installed", lambda host: False)
+    installed = []
+    monkeypatch.setattr(adguard, "install_service", lambda a: installed.append(1) or
+                        "AdGuard now starts with the computer and is running")
     app = tray.TrayApp(qapp, manager, adguard_cli=ag)
     app.timer.stop()
     shown = []
@@ -1208,12 +1211,30 @@ def test_tray_watchdog_says_why_adguard_wont_start(qapp, manager, monkeypatch):
     wait_for(qapp, lambda: not app._ag_polling)
     wait_for(qapp, lambda: shown)
     title, text = shown[0]
-    assert title == "AdGuard isn't running"
-    assert "password" in text and "start with the computer" in text
-    assert app._ag_prompt_service and not app._ag_prompt_start
-    installed = []
-    monkeypatch.setattr(adguard, "install_service", lambda a: installed.append(1) or
-                        "AdGuard now starts with the computer and is running")
-    app._message_clicked()                               # the click installs the boot service
-    wait_for(qapp, lambda: installed and not app.ag_busy)
+    assert title == "AdGuard isn't running" and "password" in text and "boot service" in text
+    wait_for(qapp, lambda: installed and not app.ag_busy, timeout=10)
     assert app.settings[adguard.SERVICE_OFFERED_KEY] is True
+
+
+@linux_only
+def test_tray_prompt_has_a_working_button_and_a_menu_line(qapp, manager, monkeypatch):
+    from catflap import adguard, notify
+    ag = FakeAdGuard("off")
+    app = tray.TrayApp(qapp, manager, adguard_cli=ag)
+    app.timer.stop()
+    app.settings[adguard.KEEP_ON_KEY] = False
+    wait_for(qapp, lambda: app.ag_state == "off")
+    clicks = []
+    monkeypatch.setattr(notify, "send", lambda t, b, button, on_click, **k: clicks.append(on_click) or True)
+    done = []
+    app._prompt("AdGuard isn't running", "why", "Start AdGuard in a terminal…", lambda: done.append(1))
+    app._render()
+    assert any("⚠ Start AdGuard in a terminal…" in t for t in _labels(app.menu))
+    import threading
+    threading.Thread(target=clicks[0]).start()         # the D-Bus button, from its thread
+    wait_for(qapp, lambda: done)
+    assert app._ag_pending is None
+    monkeypatch.setattr(notify, "send", lambda *a, **k: False)   # no D-Bus: Qt's click
+    app._prompt("t", "b", "Go…", lambda: done.append(2))
+    app._message_clicked()
+    assert done == [1, 2]

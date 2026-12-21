@@ -510,6 +510,8 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
 
 # ============================================================ tray app
 class TrayApp(QtCore.QObject if QtCore else object):
+    # Runs a callable on the GUI thread (from a notification's worker thread).
+    _call_soon = QtCore.Signal(object) if QtCore else None
     POLL_MS = 5000
     UPDATE_CHECK_MS = 6 * 3600 * 1000   # while running, look for a new release every 6 hours
     INSTALL_CHECK_MS = 60_000      # look for a newer installed CatFlap every minute
@@ -536,8 +538,8 @@ class TrayApp(QtCore.QObject if QtCore else object):
         self._ag_restart_try = 0.0
         self._ag_restart_failures = 0
         self._ag_hold_until = 0.0            # an update in a terminal stops it on purpose
-        self._ag_prompt_start = False        # a notification click starts it in a terminal
-        self._ag_prompt_service = False      # a notification click installs its boot service
+        self._legacy_click = None            # what a click on the last Qt notification does
+        self._ag_pending = None              # (menu label, action) shown in the tray menu
         self._ag_service_checked = False
         self._ag_refreshing = False
         self._started_at = time.time()
@@ -562,6 +564,7 @@ class TrayApp(QtCore.QObject if QtCore else object):
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self._activated)
         self.tray.messageClicked.connect(self._message_clicked)
+        self._call_soon.connect(self._run_callable)
         self.window = MainWindow(self)
 
         self.timer = QtCore.QTimer(self)
@@ -1004,6 +1007,9 @@ class TrayApp(QtCore.QObject if QtCore else object):
             self.m.store.save()
         if st.state == adguard.ON:
             self._ag_restart_failures = 0
+            if self._ag_pending:
+                self._ag_pending = None
+                self._render()
         state = adguard.effective_state(st.state, self.settings)
         if state == adguard.PAUSED and adguard.pause_due(self.settings):
             self.adguard_do("resume", notify="AdGuard protection is back on.")
@@ -1058,17 +1064,20 @@ class TrayApp(QtCore.QObject if QtCore else object):
                 if res is not None and res.needs_password:
                     hint = " It needs your password to start, which it can't ask for here."
                 if service is False:
-                    self._ag_prompt_service = True
-                    action = (" Click to make AdGuard start with the computer from now on (asks "
-                              "for your password once).")
+                    # The lasting fix, and you've agreed to a password prompt for it: do it.
+                    self.tray.showMessage(
+                        "AdGuard isn't running", "CatFlap couldn't start AdGuard"
+                        + (f": {why}" if why else "") + "." + hint + " Installing AdGuard's "
+                        "boot service so it starts with the computer: enter your password when "
+                        "asked.", QtWidgets.QSystemTrayIcon.Warning, 15000)
+                    QtCore.QTimer.singleShot(3000, self.adguard_install_service)
                 else:
-                    self._ag_prompt_start = True
-                    action = " Click to start it in a terminal and see why."
-                self.tray.showMessage(
-                    "AdGuard isn't running", "CatFlap couldn't start AdGuard"
-                    + (f": {why}" if why else "") + "." + hint + action
-                    + " CatFlap keeps trying every 10 minutes.",
-                    QtWidgets.QSystemTrayIcon.Warning, 20000)
+                    self._prompt(
+                        "AdGuard isn't running", "CatFlap couldn't start AdGuard"
+                        + (f": {why}" if why else "") + "." + hint + " CatFlap keeps trying "
+                        "every 10 minutes; Start in a terminal shows what goes wrong.",
+                        "Start AdGuard in a terminal…",
+                        lambda: self._adguard_terminal(self.ag.argv("start")))
             self.poll_adguard()
 
         self.ag_busy = True
@@ -1106,15 +1115,37 @@ class TrayApp(QtCore.QObject if QtCore else object):
         def done(svc, err):
             if svc is False and not self.settings.get(adguard.SERVICE_OFFERED_KEY):
                 self.set_setting(adguard.SERVICE_OFFERED_KEY, True)
-                self._ag_prompt_service = True
                 self.tray.showMessage(
-                    "AdGuard won't start by itself after a restart",
-                    "AdGuard's boot service isn't installed, so after every restart ads aren't "
-                    "blocked until AdGuard is started (in automatic mode, with your password). "
-                    "Click to make it start with the computer (asks for your password once). "
-                    "Also in the AdGuard menu.", QtWidgets.QSystemTrayIcon.Information, 20000)
+                    "AdGuard: starting it with the computer",
+                    "AdGuard's boot service isn't installed, so after a restart ads aren't "
+                    "blocked until AdGuard is started by hand. CatFlap is installing it: enter "
+                    "your password when asked.", QtWidgets.QSystemTrayIcon.Information, 10000)
+                QtCore.QTimer.singleShot(3000, self.adguard_install_service)
 
         run_bg(lambda: adguard.service_installed(host), done)
+
+    # -- notifications that ask for a click
+    def _run_callable(self, fn) -> None:
+        fn()
+
+    def _prompt(self, title: str, body: str, button: str, action) -> None:
+        """A warning with a button that works: sent over D-Bus with an action button (Qt's
+        own click signal often never arrives on Linux), and also put in the tray menu
+        until it's dealt with, so it's never only in a notification."""
+        from . import notify
+
+        def go():
+            self._ag_pending = None
+            self._render()
+            action()
+
+        self._ag_pending = (button, go)
+        self._render()
+        if notify.send(title, body, button.rstrip("…"), lambda: self._call_soon.emit(go)):
+            return
+        self._legacy_click = go
+        self.tray.showMessage(title, body + f" Click, or use “{button}” in the tray menu.",
+                              QtWidgets.QSystemTrayIcon.Warning, 20000)
 
     def set_adguard_keep_on(self, on: bool) -> None:
         self.set_setting(adguard.KEEP_ON_KEY, bool(on))
@@ -1141,10 +1172,10 @@ class TrayApp(QtCore.QObject if QtCore else object):
             if res.update:
                 self.ag_update = res.update
             if not res.running:
-                self._ag_prompt_start = True
-                self.tray.showMessage("AdGuard is off", "AdGuard stopped while updating its "
-                                      "filters and didn't start again. Click to start it in a "
-                                      "terminal.", QtWidgets.QSystemTrayIcon.Warning, 15000)
+                self._prompt("AdGuard is off", "AdGuard stopped while updating its filters and "
+                             "didn't start again. CatFlap keeps trying.",
+                             "Start AdGuard in a terminal…",
+                             lambda: self._adguard_terminal(self.ag.argv("start")))
             elif then_update and res.update:
                 self._adguard_update_app()
             elif not quiet:
@@ -1188,6 +1219,9 @@ class TrayApp(QtCore.QObject if QtCore else object):
         if v["text"]:
             a.setToolTip(v["text"])
         a.triggered.connect(lambda: self.adguard_action("toggle"))
+        if self._ag_pending:
+            label, go = self._ag_pending
+            m.addAction(f"    ⚠ {label}", go)
         if state == "attention":
             return
         if v["update"]:
@@ -1519,13 +1553,9 @@ class TrayApp(QtCore.QObject if QtCore else object):
                 self.show_window()
 
     def _message_clicked(self) -> None:
-        if self._ag_prompt_service:
-            self._ag_prompt_service = False
-            self.adguard_install_service()
-            return
-        if self._ag_prompt_start:
-            self._ag_prompt_start = False
-            self._adguard_terminal(self.ag.argv("start"))
+        if self._legacy_click:
+            fn, self._legacy_click = self._legacy_click, None
+            fn()
             return
         stale, self._stale_prompt = self._stale_prompt, None
         if stale and stale in self.stale:

@@ -860,14 +860,14 @@ Nothing appears if it isn't installed.
   CatFlap starts it again within a minute. This also covers start-up: if AdGuard was on
   before you restarted the computer, CatFlap starts it. It keeps trying every minute for 5
   minutes (AdGuard can take a while at boot), then says what `adguard-cli start` reported,
-  retries every 10 minutes, and clicking the notification opens a terminal running
-  `adguard-cli start`. In automatic mode AdGuard needs root to start; without AdGuard's own
+  retries every 10 minutes. The warning has a *Start AdGuard in a terminal* button (also
+  in the tray menu, under AdGuard, while AdGuard is off) that shows what goes wrong. In automatic mode AdGuard needs root to start; without AdGuard's own
   boot service that means a password every time.
 - **Start AdGuard when the computer starts…** installs AdGuard's boot service
   (`adguard-cli install-service`) in the background, asking for your password once in a
-  window, then checks it's installed and AdGuard is running. CatFlap offers it once (a
-  notification you can click) when the service is missing, the "AdGuard isn't running"
-  warning's click does it, and *Why am I still seeing ads?* has a *Starts with the
+  window, then checks it's installed and AdGuard is running. CatFlap does this by itself
+  (once) when it finds the service missing, and when AdGuard won't start because of it;
+  and *Why am I still seeing ads?* has a *Starts with the
   computer* row that Fix all includes. Turning AdGuard off in CatFlap
   is respected until you turn it back on.
 
