@@ -540,6 +540,7 @@ class TrayApp(QtCore.QObject if QtCore else object):
         self._ag_hold_until = 0.0            # an update in a terminal stops it on purpose
         self._legacy_click = None            # what a click on the last Qt notification does
         self._ag_pending = None              # (menu label, action) shown in the tray menu
+        self._ag_cert_tried = False          # made AdGuard a certificate this session
         self._ag_service_checked = False
         self._ag_refreshing = False
         self._started_at = time.time()
@@ -1051,6 +1052,9 @@ class TrayApp(QtCore.QObject if QtCore else object):
                 self._ag_restart_failures = 0
                 self.poll_adguard()
                 return
+            if res is not None and res.needs_cert and not self._ag_cert_tried:
+                self._adguard_make_cert()
+                return
             said = adguard.split_notice(res.said)[0].strip() if res else ""
             why = friendly_error(err) if err else (said.splitlines()[0][:200] if said else "")
             print(f"catflap: couldn't start AdGuard (try {self._ag_restart_failures + 1}): "
@@ -1106,6 +1110,39 @@ class TrayApp(QtCore.QObject if QtCore else object):
             self.poll_adguard()
 
         run_bg(lambda: adguard.install_service(self.ag), done)
+
+    def _adguard_make_cert(self) -> None:
+        """AdGuard won't start: "No certificate". Make one ('adguard-cli cert', password in a
+        window), start AdGuard, and add the new certificate to the browsers so sites don't
+        show "Your connection is not private"."""
+        self._ag_cert_tried = True
+        self.ag_busy = True
+        self.tray.showMessage("AdGuard", "AdGuard can't start without its certificate (for HTTPS "
+                              "filtering). Creating one: enter your password when asked…",
+                              QtWidgets.QSystemTrayIcon.Information, 10000)
+        ag = self.ag
+
+        def done(msg, err):
+            self.ag_busy = False
+            if isinstance(err, adguard.NeedsTerminal):
+                script = adguard.shell_steps([(ag.argv("cert"), "&&"), (ag.argv("start"), ";")])
+                self._prompt("AdGuard needs a certificate", "AdGuard can't start without its "
+                             "certificate, and creating it needs your password in a terminal. "
+                             "Afterwards run Check HTTPS filtering to add it to your browsers.",
+                             "Create AdGuard's certificate in a terminal…",
+                             lambda: adguard.open_terminal(ag.host, script, "AdGuard: certificate"))
+            elif err:
+                print(f"catflap: making AdGuard's certificate failed: {err}", file=sys.stderr)
+                self._prompt("AdGuard isn't running", "AdGuard has no certificate and CatFlap "
+                             "couldn't create one: " + friendly_error(err),
+                             "Create AdGuard's certificate in a terminal…",
+                             lambda: self._adguard_terminal(ag.argv("cert")))
+            else:
+                self._ag_restart_failures = 0
+                self.tray.showMessage("AdGuard", msg, QtWidgets.QSystemTrayIcon.Information, 10000)
+            self.poll_adguard()
+
+        run_bg(lambda: adguard.make_cert(ag), done)
 
     def _adguard_offer_service(self) -> None:
         """Once: AdGuard is wanted on but won't start by itself after a restart. Offer the fix."""

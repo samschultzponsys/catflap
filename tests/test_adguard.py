@@ -633,6 +633,17 @@ def test_fix_nss_creates_a_missing_db(monkeypatch):
     adguard.fix_nss(host, "/h/.pki/nssdb", "/tmp/ca.pem")
     assert [c[1] for c in ran] == ["-L", "-p", "-N", "-A"]
     assert ran[1][0] == "mkdir"
+    ran.clear()
+    run.existing = True
+
+    def run2(cmd, timeout=30, **kw):                   # a database with an old certificate
+        ran.append(cmd)
+        if cmd[1] == "-D":
+            return adguard.Result(0 if sum(c[1] == "-D" for c in ran) == 1 else 255, "")
+        return adguard.Result(0, "")
+    monkeypatch.setattr(host, "run", run2)
+    adguard.fix_nss(host, "/h/.pki/nssdb", "/tmp/ca.pem")
+    assert [c[1] for c in ran] == ["-L", "-D", "-D", "-A"]
 
 
 def test_install_service_checks_and_starts(monkeypatch):
@@ -645,3 +656,31 @@ def test_install_service_checks_and_starts(monkeypatch):
     monkeypatch.setattr(adguard, "service_installed", lambda host: False)
     with pytest.raises(adguard.AdGuardError, match="still isn't installed.*Service installed"):
         adguard.install_service(ag, sleep=lambda s: None)
+
+
+def test_start_without_certificate_is_recognised_and_made(monkeypatch):
+    said = ("Failed to start the AdGuard proxy server: No certificate\n"
+            "You can generate a certificate by running `/usr/local/bin/adguard-cli cert`")
+    ag = _FakeAg([adguard.OFF])
+    calls = []
+
+    def act(*args, **kw):
+        calls.append(args[0])
+        if args[0] == "cert":
+            ag.cert = True
+            return "Certificate generated"
+        return "Started" if getattr(ag, "cert", False) else said
+    ag._act = act
+    ag.start = lambda: (act("start"), setattr(ag, "states", [adguard.ON] if getattr(ag, "cert", False) else ag.states))[0]
+    res = adguard.try_start(ag, sleep=lambda s: None)
+    assert res.needs_cert and not res.running
+    added = []
+    chrome = adguard.NssStore("/h/.pki/nssdb", "Google Chrome", False, True, exists=False)
+    monkeypatch.setattr(adguard, "find_ca", lambda a, st=None, *x, **k: object())
+    monkeypatch.setattr(adguard, "save_ca", lambda ca: "/tmp/ca.pem")
+    monkeypatch.setattr(adguard, "untrusting_browsers", lambda host, ca: [chrome])
+    monkeypatch.setattr(adguard, "fix_nss", lambda host, path, pem: added.append(path))
+    ag.host = None
+    msg = adguard.make_cert(ag, sleep=lambda s: None)
+    assert calls[-2:] == ["cert", "start"] and added == ["/h/.pki/nssdb"]
+    assert "is running" in msg and "Google Chrome" in msg

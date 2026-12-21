@@ -521,6 +521,12 @@ class StartTry:
     running: bool
     said: str = ""            # what ``adguard-cli start`` printed (it often exits 0 on failure)
     needs_password: bool = False
+    needs_cert: bool = False  # "No certificate": 'adguard-cli cert' has to make one first
+
+
+def needs_cert(text: str) -> bool:
+    t = text.lower()
+    return "no certificate" in t or "generate a certificate" in t
 
 
 def try_start(ag: "AdGuard", wait: float = 30, sleep: Callable[[float], Any] = time.sleep) -> StartTry:
@@ -532,10 +538,45 @@ def try_start(ag: "AdGuard", wait: float = 30, sleep: Callable[[float], Any] = t
     except NeedsTerminal as e:
         return StartTry(False, e.output, True)
     except AdGuardError as e:
-        return StartTry(False, str(e))
-    st = wait_running(ag, wait, sleep)
+        return StartTry(False, str(e), needs_cert=needs_cert(str(e)))
     said = (said or "").strip()
+    if needs_cert(said):                   # it said why straight away: no point waiting
+        return StartTry(ag.status().state == ON, said, needs_cert=True)
+    st = wait_running(ag, wait, sleep)
     return StartTry(st.state == ON, said, st.state != ON and _needs_terminal(said))
+
+
+def make_cert(ag: "AdGuard", sleep: Callable[[float], Any] = time.sleep) -> str:
+    """Create AdGuard's certificate ('adguard-cli cert', which also adds it to the system
+    store, asking for the password in a window), start AdGuard, and add the new certificate
+    to every browser that doesn't trust it, so HTTPS filtering doesn't break sites. Raises
+    NeedsTerminal if the password can't be asked for in a window."""
+    said = split_notice(ag._act("cert", timeout=180))[0].strip()
+    st = ag.status()
+    if st.state != ON:
+        res = try_start(ag, 30, sleep)
+        if res.needs_cert:
+            raise AdGuardError("AdGuard still has no certificate. 'adguard-cli cert' said: “"
+                               + (said[:300] or "nothing") + "”")
+        st = ag.status()
+    out = "AdGuard has a new certificate"
+    out += " and is running." if st.state == ON else ", but it isn't running yet."
+    ca = find_ca(ag, st)
+    if ca is None:
+        return out + " Couldn't read the certificate to add it to your browsers: use Check HTTPS filtering."
+    pem = save_ca(ca)
+    added, failed = [], []
+    for store in untrusting_browsers(ag.host, ca):
+        try:
+            fix_nss(ag.host, store.path, pem)
+            added.append(store.name)
+        except AdGuardError as e:
+            failed.append(f"{store.name} ({e})")
+    if added:
+        out += " Added it to " + ", ".join(added) + ": restart those browsers."
+    if failed:
+        out += " Couldn't add it to " + "; ".join(failed) + "."
+    return out
 
 
 def service_installed(host: Host) -> bool | None:
@@ -937,18 +978,19 @@ def store_has(host: Host, store: NssStore, ca) -> bool | None:
     """Is ``ca`` in this NSS database? None if we can't tell."""
     if not store.exists:
         return False
+    # This exact certificate: after 'adguard-cli cert' makes a new one, the old one (same
+    # name) may still be there, and it doesn't help.
+    data = host.read(os.path.join(store.path, "cert9.db"))
+    if data is not None:
+        # cert9.db is SQLite; the certificate's DER encoding is stored as-is.
+        from cryptography.hazmat.primitives.serialization import Encoding
+        return ca.public_bytes(Encoding.DER) in data
     certutil = host.which("certutil")
     if certutil:
         r = host.run([certutil, "-L", "-d", f"sql:{store.path}"], timeout=15)
-        if r.rc == 0:
-            if any(is_adguard_name(line) for line in r.out.splitlines()):
-                return True
-    data = host.read(os.path.join(store.path, "cert9.db"))
-    if data is None:
-        return None
-    # cert9.db is SQLite; the certificate's DER encoding is stored as-is.
-    from cryptography.hazmat.primitives.serialization import Encoding
-    return ca.public_bytes(Encoding.DER) in data
+        if r.rc == 0 and any(is_adguard_name(line) for line in r.out.splitlines()):
+            return True
+    return None
 
 
 _ALL_APPS_RULE = re.compile(r"-\s*name:\s*['\"]?\*['\"]?\s*\n\s*action:\s*['\"]?(bypass_https|bypass)\b")
@@ -1188,6 +1230,12 @@ def fix_nss(host: Host, store_path: str, pem_file: str) -> None:
         r = host.run([certutil, "-N", "--empty-password", "-d", db], timeout=30)
         if r.rc != 0:
             raise AdGuardError(r.text or f"couldn't create {store_path} (exit {r.rc})")
+    else:
+        # An older AdGuard certificate under the same name (from before 'adguard-cli cert'
+        # made a new one) is useless now: remove it so only the current one is listed.
+        for _ in range(5):
+            if host.run([certutil, "-D", "-n", CA_NICK, "-d", db], timeout=15).rc != 0:
+                break
     r = host.run([certutil, "-A", "-n", CA_NICK, "-t", "C,,", "-i", pem_file,
                   "-d", f"sql:{store_path}"], timeout=30)
     if r.rc != 0:
@@ -1264,6 +1312,10 @@ def apply_fix(ag: AdGuard, check: Check, report: Report) -> str:
     if check.fix == "exclude":
         return exclude_app(ag, check.target)
     if check.fix == "cert":
+        try:
+            return make_cert(ag)
+        except NeedsTerminal:
+            pass
         if not open_terminal(ag.host, ag.argv("cert"), "AdGuard: certificate for HTTPS filtering"):
             raise AdGuardError("No terminal app found. Run this in a terminal: adguard-cli cert")
         return ("A terminal opened with AdGuard's certificate setup (adguard-cli cert). When it "

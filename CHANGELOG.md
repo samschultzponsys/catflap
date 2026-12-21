@@ -3,6 +3,19 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 5.0
+
+- **AdGuard "Failed to start… No certificate" is fixed by CatFlap.** With HTTPS filtering
+  on, AdGuard won't start without its certificate. When `adguard-cli start` says so,
+  CatFlap runs `adguard-cli cert` straight away (your password in a window), starts
+  AdGuard, and adds the new certificate to every browser that doesn't trust it (Chrome
+  included), so sites don't show "Your connection is not private". If the password can't
+  be asked for in a window, the warning's button runs it in a terminal. *Run AdGuard's
+  certificate setup* in both AdGuard checks does the same.
+- **Browser certificate checks compare the certificate itself**, not its name: after a new
+  AdGuard certificate, an old one under the same name no longer counts as trusted, and
+  adding the new one replaces it.
+
 ## 4.9
 
 - **Fixed: clicking CatFlap's AdGuard notifications did nothing.** On Linux, KDE and

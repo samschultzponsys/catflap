@@ -1238,3 +1238,30 @@ def test_tray_prompt_has_a_working_button_and_a_menu_line(qapp, manager, monkeyp
     app._prompt("t", "b", "Go…", lambda: done.append(2))
     app._message_clicked()
     assert done == [1, 2]
+
+
+@linux_only
+def test_tray_makes_a_certificate_when_adguard_has_none(qapp, manager, monkeypatch):
+    from catflap import adguard
+    ag = FakeAdGuard("off")
+    said = ("Failed to start the AdGuard proxy server: No certificate\n"
+            "You can generate a certificate by running `/usr/local/bin/adguard-cli cert`")
+    monkeypatch.setattr(adguard, "try_start", lambda a, *x, **k: adguard.StartTry(False, said, needs_cert=True))
+    monkeypatch.setattr(adguard, "service_installed", lambda host: True)
+    made = []
+
+    def make_cert(a):
+        made.append(1)
+        a.state = "on"
+        return "AdGuard has a new certificate and is running. Added it to Google Chrome: restart those browsers."
+    monkeypatch.setattr(adguard, "make_cert", make_cert)
+    app = tray.TrayApp(qapp, manager, adguard_cli=ag)
+    app.timer.stop()
+    shown = []
+    monkeypatch.setattr(app.tray, "showMessage", lambda *a, **k: shown.append(a[1]))
+    app.settings[adguard.FILTERS_AT_KEY] = time.time()
+    app.settings[adguard.WANTED_KEY] = "on"
+    wait_for(qapp, lambda: made and not app.ag_busy)
+    assert any("certificate" in m and "password" in m for m in shown)
+    assert any("Added it to Google Chrome" in m for m in shown)
+    assert app._ag_restart_failures == 0

@@ -457,6 +457,10 @@ def apply(ag: AdGuard, check: adguard.Check, restart: bool = True) -> str:
             adguard.fix_nss(ag.host, path, pem)
         return "Added. Restart those browsers (close every window) for it to take effect."
     if f == "cert":
+        try:
+            return adguard.make_cert(ag)
+        except adguard.NeedsTerminal:
+            pass
         if not adguard.open_terminal(ag.host, ag.argv("cert"), "AdGuard: certificate"):
             raise AdGuardError("no terminal app found: run 'adguard-cli cert' in a terminal.")
         return "Finish the certificate setup in the terminal, then run this check again."
