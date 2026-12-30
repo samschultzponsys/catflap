@@ -22,6 +22,7 @@ from __future__ import annotations
 import ipaddress
 import os
 from pathlib import Path
+from typing import Callable
 from urllib.parse import urlsplit
 
 from . import keys, netutil
@@ -29,7 +30,7 @@ from .core import Manager, read_vpn_file
 from .drivers import get_driver_class
 from .drivers.base import GatewayConfig
 from .http import fetch_fingerprint
-from .ui_common import (app_icon, ColorPicker, QtWidgets, offer_wireguard_install, Qt, friendly_error,
+from .ui_common import (app_icon, ColorPicker, QtCore, QtWidgets, offer_wireguard_install, Qt, friendly_error,
                         is_busy, run_bg, run_blocking)
 
 _QWizard = QtWidgets.QWizard if QtWidgets else object
@@ -198,9 +199,12 @@ def unifi_server_help(m: Manager, networks=()) -> str:
       Internet → your WAN → Dynamic DNS) and use that name as the Alternate Address.</li>
   </ul></li>
 <li><b>Advanced</b> (at the bottom), <b>before adding a client</b>: switch <b>Auto</b> to
-    <b>Manual</b> and set <b>IPv4 Gateway/Subnet</b> to <b>{gw_ip}</b> with netmask <b>24</b>.
+    <b>Manual</b> and set <b>IPv4 Gateway/Subnet</b> to <b>{gw_ip}</b> with netmask <b>24</b>
+    (use the <b>Copy</b> button below: a stray space makes UniFi say <i>"Please enter a valid
+    IPv4 address"</i>).
     UniFi's automatic choice (such as 192.168.1.1 or 192.168.3.1) is a range many networks
-    use, so it would clash.{in_use} Leave everything else under Advanced as it is.</li>
+    use, so it would clash.{in_use} Leave everything else under Advanced as it is,
+    <b>IPv6</b> included: CatFlap doesn't use it, so on or off makes no difference.</li>
 <li><b>Add Client:</b> name it after <b>this computer</b> and click <b>Save</b>. The
     <b>download</b> button and QR code appear after that: download the file straight away and
     keep it, in case CatFlap asks for it.</li>
@@ -293,6 +297,31 @@ def _title(text: str) -> "QtWidgets.QLabel":
     lab.setWordWrap(True)
     lab.setTextFormat(Qt.RichText)
     return lab
+
+
+def copy_button(text: Callable[[], str]) -> "QtWidgets.QPushButton":
+    """Copies exactly ``text()``: selecting it by hand easily picks up a space, which UniFi
+    then calls an invalid address."""
+    b = QtWidgets.QPushButton("Copy")
+
+    def copy() -> None:
+        QtWidgets.QApplication.clipboard().setText(text().strip())
+        b.setText("Copied ✓")
+        QtCore.QTimer.singleShot(1500, b, lambda: b.setText("Copy"))
+    b.clicked.connect(copy)
+    return b
+
+
+def paste_row(edit: "QtWidgets.QLineEdit", *extra) -> "QtWidgets.QHBoxLayout":
+    """``edit`` with a Paste button that leaves out stray spaces and line breaks."""
+    b = QtWidgets.QPushButton("Paste")
+    b.clicked.connect(lambda: edit.setText(QtWidgets.QApplication.clipboard().text().strip()))
+    row = QtWidgets.QHBoxLayout()
+    row.addWidget(edit, 1)
+    row.addWidget(b)
+    for w in extra:
+        row.addWidget(w)
+    return row
 
 
 def normalize_url(address: str) -> str:
@@ -494,9 +523,7 @@ class UnifiAccessPage(_Page):
         show = QtWidgets.QCheckBox("Show")
         show.toggled.connect(lambda v: self.key.setEchoMode(
             QtWidgets.QLineEdit.Normal if v else QtWidgets.QLineEdit.Password))
-        keyrow = QtWidgets.QHBoxLayout()
-        keyrow.addWidget(self.key, 1)
-        keyrow.addWidget(show)
+        keyrow = paste_row(self.key, show)
         self.address = QtWidgets.QLineEdit()
         self.address.setPlaceholderText("the console's address on that network, e.g. 192.168.1.1")
         self.address_label = QtWidgets.QLabel("Console address")
@@ -715,9 +742,20 @@ class ServerPage(_Page):
         pr.setContentsMargins(0, 0, 0, 0)
         self.public = QtWidgets.QLineEdit()
         self.public.setPlaceholderText("the front router's public IP or DDNS name, e.g. myhome.ddns.net")
-        pr.addRow("Site's internet address", self.public)
+        pr.addRow("Site's internet address", paste_row(self.public))
         self.public_row.setVisible(False)
         lay.addWidget(self.public_row)
+        self.subnet_row = QtWidgets.QWidget()
+        sr = QtWidgets.QHBoxLayout(self.subnet_row)
+        sr.setContentsMargins(0, 0, 0, 0)
+        sr.addWidget(QtWidgets.QLabel("IPv4 Gateway/Subnet for UniFi:"))
+        self.subnet = QtWidgets.QLineEdit()
+        self.subnet.setReadOnly(True)
+        sr.addWidget(self.subnet, 1)
+        sr.addWidget(copy_button(self.subnet.text))
+        sr.addWidget(QtWidgets.QLabel("Netmask: 24"))
+        self.subnet_row.setVisible(False)
+        lay.addWidget(self.subnet_row)
         self.private_wan: str | None = None
         self.again = QtWidgets.QPushButton("Check again")
         self.again.clicked.connect(self.check)
@@ -736,7 +774,15 @@ class ServerPage(_Page):
         self.file_btn.setVisible(False)
         self.check()
 
+    def _suggest_subnet(self) -> str:
+        """Show the VPN address to use, with a Copy button; returns it."""
+        ip = netutil.first_host(_vpn_subnets_in_use(self.wiz.m, self.wiz.networks)[0])
+        self.subnet.setText(ip)
+        self.subnet_row.setVisible(True)
+        return ip
+
     def _help(self) -> str:
+        self._suggest_subnet()
         return unifi_server_help(self.wiz.m, self.wiz.networks)
 
     def _use_file(self) -> None:
@@ -749,6 +795,7 @@ class ServerPage(_Page):
         self.ok = False
         self.private_wan = None
         self.public_row.setVisible(False)
+        self.subnet_row.setVisible(False)
         self.completeChanged.emit()
         self.again.setEnabled(False)
         self.text.setHtml("<p>Checking…</p>")
@@ -785,7 +832,7 @@ class ServerPage(_Page):
                 "<p><b>Before you add the client, check the server's VPN range:</b> open the server "
                 "in UniFi → <b>Advanced</b> → <b>Manual</b> → <b>IPv4 Gateway/Subnet</b>. If it "
                 "starts with 192.168. (UniFi's automatic choice) it can clash with other networks: "
-                f"use <b>{netutil.first_host(_vpn_subnets_in_use(self.wiz.m, nets)[0])}</b> with "
+                f"use <b>{self._suggest_subnet()}</b> with "
                 f"netmask <b>24</b>.</p><p>{SUBNET_LOCKED_HELP}</p>"
                 f"<p><small>Details: {why}</small></p>")
             self.file_btn.setVisible(True)
@@ -805,14 +852,14 @@ class ServerPage(_Page):
         self.wiz.networks = nets
         html = (f"<p>✓ Found the WireGuard VPN server <b>{srv.name}</b> (port {srv.port}).</p>")
         if srv.subnet:
-            free, vpns = _vpn_subnets_in_use(self.wiz.m, nets)
+            _, vpns = _vpn_subnets_in_use(self.wiz.m, nets)
             others = [w for w, c in vpns if netutil.overlaps(c, srv.subnet)]
             if others:
                 html += (f"<p style='color:#B45309'><b>Note:</b> this server's VPN range "
                          f"{srv.subnet} is also used by {', '.join(others)}, so the two can't be "
                          "connected at the same time. To fix it, edit the server in UniFi → "
                          "Advanced → Manual and set IPv4 Gateway/Subnet to "
-                         f"{netutil.first_host(free)} / 24.</p><p>{SUBNET_LOCKED_HELP}</p>")
+                         f"{self._suggest_subnet()} / 24.</p><p>{SUBNET_LOCKED_HELP}</p>")
         if wan.ddns_hostname:
             html += f"<p>✓ The site will be reached at <b>{wan.ddns_hostname}</b>.</p>"
         elif wan.wan_ip:
@@ -1049,9 +1096,7 @@ class ManualPage(_Page):
         pub = QtWidgets.QLineEdit(self.pub)
         pub.setReadOnly(True)
         mine.addWidget(pub, 1)
-        copy = QtWidgets.QPushButton("Copy")
-        copy.clicked.connect(lambda: QtWidgets.QApplication.clipboard().setText(self.pub))
-        mine.addWidget(copy)
+        mine.addWidget(copy_button(lambda: self.pub))
         lay.addLayout(mine)
         form = QtWidgets.QFormLayout()
         self.server_key = QtWidgets.QLineEdit()
@@ -1063,8 +1108,8 @@ class ManualPage(_Page):
         self.port.setValue(51820)
         self.address = QtWidgets.QLineEdit()
         self.address.setPlaceholderText("e.g. 10.250.1.2 (the Allowed Address you gave this computer)")
-        form.addRow("Router's public key", self.server_key)
-        form.addRow("Site's internet address", self.endpoint)
+        form.addRow("Router's public key", paste_row(self.server_key))
+        form.addRow("Site's internet address", paste_row(self.endpoint))
         form.addRow("Port", self.port)
         form.addRow("This computer's VPN address", self.address)
         lay.addLayout(form)

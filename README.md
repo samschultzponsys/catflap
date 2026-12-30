@@ -362,7 +362,7 @@ for this (problem #1) and shows these steps:
 2. **Before adding a client,** open **Advanced → Manual** and set **IPv4 Gateway/Subnet**
    to a range used nowhere else, different per site: `10.250.1.1/24`, then
    `10.250.2.1/24`, and so on. The guide suggests a free one. UniFi's automatic choice
-   (such as `192.168.1.1`) clashes easily.
+   (such as `192.168.1.1`) clashes easily. Leave IPv6 as it is: CatFlap doesn't use it.
 3. **Add Client:** name it after this computer and click **Save**. The **download**
    button and QR code appear after that. Download the file straight away and keep it:
    CatFlap asks for it when it can't create its own client through the cloud.
@@ -381,7 +381,7 @@ one afterwards.
 **What the cloud allows:**
 - UniFi's official API, which is all that unifi.ui.com keys reach, covers sites,
   networks and the list of VPN servers. It **can't** read a WireGuard server's
-  details or create VPN clients (checked against Network 10.6).
+  details, or create VPN servers or clients (checked against Network 11.1).
 - CatFlap first tries UniFi's internal API through the cloud connector. Keys made
   with the new **Create New API Key** screen are refused there. In that case the
   guide says so and offers **Continue with a downloaded WireGuard file**.

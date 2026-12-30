@@ -3,6 +3,14 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 5.3
+
+- **Copy and Paste buttons in the site guide.** The VPN address to set in UniFi has a *Copy*
+  button, and the API key, public key and internet address boxes have *Paste*. Both leave out
+  stray spaces, which made UniFi say "Please enter a valid IPv4 address".
+- The guide says what to do about IPv6 on the UniFi VPN server: nothing, CatFlap doesn't use
+  it.
+
 ## 5.2
 
 - **UniFi VPN server steps are in the order UniFi needs.** Set the subnet under *Advanced →
