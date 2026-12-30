@@ -385,6 +385,7 @@ def test_site_wizard_unifi_cloud_refused_falls_back_to_file(qapp, manager, no_po
     server = w.currentPage()
     wait_for(qapp, lambda: not server.file_btn.isHidden())
     assert "official API" in server.text.toPlainText()
+    assert "10.250.1.1" in server.text.toPlainText()       # a free VPN range to use
     server.file_btn.click()
     assert w.currentId() == ui_wizards.P_FILE
     w.currentPage().path.setText(str(unifi_conf))
@@ -1335,3 +1336,10 @@ def test_tray_makes_a_certificate_when_adguard_has_none(qapp, manager, monkeypat
     assert any("certificate" in m and "password" in m for m in shown)
     assert any("Added it to Google Chrome" in m for m in shown)
     assert app._ag_restart_failures == 0
+
+
+def test_unifi_server_help_sets_subnet_before_client(manager):
+    html = ui_wizards.unifi_server_help(manager)
+    assert html.index("IPv4 Gateway/Subnet") < html.index("<b>Add Client:") < html.index("download")
+    assert "before Save" not in html + ui_wizards.FILE_HELP["unifi"]
+    assert "only be changed when no" in html                # what to do when it's locked

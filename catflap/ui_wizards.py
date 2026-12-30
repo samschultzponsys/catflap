@@ -163,6 +163,13 @@ def _vpn_subnets_in_use(m: Manager, networks=()) -> tuple[str, list[tuple[str, s
     return suggestion, vpns
 
 
+SUBNET_LOCKED_HELP = (
+    "<b>Can't change the subnet?</b> UniFi locks it (<i>\"The subnet can only be changed when no "
+    "clients are added to this server\"</i>) once there's a client. Under <b>Manage</b>, remove "
+    "the server's clients, set the subnet, save, then add the clients again and download new "
+    "files: the old files stop working, also on other devices that use this server.")
+
+
 def unifi_server_help(m: Manager, networks=()) -> str:
     suggestion, vpns = _vpn_subnets_in_use(m, networks)
     gw_ip = netutil.first_host(suggestion)
@@ -190,15 +197,16 @@ def unifi_server_help(m: Manager, networks=()) -> str:
   <li>If it says the WAN IP is <i>dynamically assigned</i>, set up <b>Dynamic DNS</b> (Settings →
       Internet → your WAN → Dynamic DNS) and use that name as the Alternate Address.</li>
   </ul></li>
-<li><b>Add Client:</b> name it after <b>this computer</b>. You only need its file if CatFlap asks
-    for one later. To be safe, click <b>download</b> (top of the client window, next to the QR
-    code) <b>before Save</b>; it can't be downloaded again after.</li>
-<li><b>Advanced</b> (at the bottom): switch <b>Auto</b> to <b>Manual</b> and set <b>IPv4
-    Gateway/Subnet</b> to <b>{gw_ip}</b> with netmask <b>24</b>. UniFi's automatic choice
-    (usually 192.168.3.1) is the same at every UniFi site, so two sites would clash.{in_use}
-    Leave everything else under Advanced as it is.</li>
-<li><b>Save</b>, then <b>Apply Changes</b>, then click <b>Check again</b> here.</li>
+<li><b>Advanced</b> (at the bottom), <b>before adding a client</b>: switch <b>Auto</b> to
+    <b>Manual</b> and set <b>IPv4 Gateway/Subnet</b> to <b>{gw_ip}</b> with netmask <b>24</b>.
+    UniFi's automatic choice (such as 192.168.1.1 or 192.168.3.1) is a range many networks
+    use, so it would clash.{in_use} Leave everything else under Advanced as it is.</li>
+<li><b>Add Client:</b> name it after <b>this computer</b> and click <b>Save</b>. The
+    <b>download</b> button and QR code appear after that: download the file straight away and
+    keep it, in case CatFlap asks for it.</li>
+<li><b>Apply Changes</b> if UniFi shows it, then click <b>Check again</b> here.</li>
 </ol>
+<p>{SUBNET_LOCKED_HELP}</p>
 <small>Don't press ↻ next to the Public Key after downloading: it makes the file stop working.
 If CatFlap sets up its own client for this computer (named <i>catflap-…</i>), you can delete
 this one afterwards.</small>
@@ -222,8 +230,9 @@ FILE_HELP = {
 <a href="https://unifi.ui.com">unifi.ui.com</a> → your console → <b>Network → Settings → VPN →
 VPN Server</b> → your WireGuard server.</p><ul>
 <li>Just created the server with a client for this computer? Use the file you downloaded.</li>
-<li>Otherwise: <b>Add Client</b>, name it after this computer, click <b>download</b> at the top
-    of the client window <b>before Save</b>, then <b>Save</b> and <b>Apply Changes</b>.</li></ul>
+<li>Otherwise: <b>Add Client</b>, name it after this computer and click <b>Save</b>. The
+    <b>download</b> button and QR code appear after that: download the file straight away.
+    <b>Apply Changes</b> if UniFi shows it.</li></ul>
 <p>The file's <b>Endpoint</b> is the server's <i>Server Address</i>. If that's a private address
 (10.x, 192.168.x, 172.16–31.x) because this router is behind another one, forward the server's
 UDP port on the router in front and type that router's public IP or Dynamic DNS name in the box
@@ -773,6 +782,11 @@ class ServerPage(_Page):
                 "WireGuard server or create clients. That's fine: you'll download this "
                 "computer's WireGuard file from UniFi (about a minute, steps on the next page) and "
                 "still pick the networks from the list.</p>"
+                "<p><b>Before you add the client, check the server's VPN range:</b> open the server "
+                "in UniFi → <b>Advanced</b> → <b>Manual</b> → <b>IPv4 Gateway/Subnet</b>. If it "
+                "starts with 192.168. (UniFi's automatic choice) it can clash with other networks: "
+                f"use <b>{netutil.first_host(_vpn_subnets_in_use(self.wiz.m, nets)[0])}</b> with "
+                f"netmask <b>24</b>.</p><p>{SUBNET_LOCKED_HELP}</p>"
                 f"<p><small>Details: {why}</small></p>")
             self.file_btn.setVisible(True)
             return
@@ -798,7 +812,7 @@ class ServerPage(_Page):
                          f"{srv.subnet} is also used by {', '.join(others)}, so the two can't be "
                          "connected at the same time. To fix it, edit the server in UniFi → "
                          "Advanced → Manual and set IPv4 Gateway/Subnet to "
-                         f"{netutil.first_host(free)} / 24.</p>")
+                         f"{netutil.first_host(free)} / 24.</p><p>{SUBNET_LOCKED_HELP}</p>")
         if wan.ddns_hostname:
             html += f"<p>✓ The site will be reached at <b>{wan.ddns_hostname}</b>.</p>"
         elif wan.wan_ip:

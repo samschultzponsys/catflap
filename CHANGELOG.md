@@ -3,6 +3,15 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 5.2
+
+- **UniFi VPN server steps are in the order UniFi needs.** Set the subnet under *Advanced →
+  Manual* first, because UniFi locks it once a client is added; then *Add Client*, *Save*,
+  and download the file (the button and QR code only appear after saving). The guide also
+  explains how to change the subnet when a client already exists.
+- When the server already exists, the guide suggests a free VPN range to check it against
+  before you download a file.
+
 ## 5.1
 
 - **Add another UniFi site without a new API key.** One unifi.ui.com key covers every

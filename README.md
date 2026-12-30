@@ -357,14 +357,21 @@ catflap gateway add home --vendor unifi --cloud --console "Home UDM"
 **Before adding a site,** the console needs a WireGuard server. The guide checks
 for this (problem #1) and shows these steps:
 
-1. **Network → Settings → VPN → VPN Server → Create New → WireGuard.** Keep port
-   51820. For the subnet, use a range used nowhere else, different per site:
-   `10.250.1.1/24`, then `10.250.2.1/24`, and so on.
-2. UniFi asks for a client: name it after this computer. You only need its file if
-   CatFlap later asks for one (when it can't create its own client through the cloud).
-   To be safe, click **download** at the top of the client window **before Save**.
-   It can't be downloaded after.
-3. **Save**, then **Apply Changes**.
+1. **Network → Settings → VPN → VPN Server → Create New → WireGuard.** Keep the port
+   (usually 51820).
+2. **Before adding a client,** open **Advanced → Manual** and set **IPv4 Gateway/Subnet**
+   to a range used nowhere else, different per site: `10.250.1.1/24`, then
+   `10.250.2.1/24`, and so on. The guide suggests a free one. UniFi's automatic choice
+   (such as `192.168.1.1`) clashes easily.
+3. **Add Client:** name it after this computer and click **Save**. The **download**
+   button and QR code appear after that. Download the file straight away and keep it:
+   CatFlap asks for it when it can't create its own client through the cloud.
+4. **Apply Changes** if UniFi shows it.
+
+**"The subnet can only be changed when no clients are added to this server"?** Under
+**Manage**, remove the server's clients, set the subnet, save, then add the clients again
+and download new files. The old files stop working, also on other devices that use this
+server.
 
 In the client window, leave Pre-Shared Key and Networks Behind Client off. Don't
 press ↻ next to the Public Key after downloading: it makes the file stop
@@ -382,8 +389,8 @@ one afterwards.
   your networks to tick, and still applies every safety fix.
 
 **Downloading the file:** use the client file from when you created the server.
-For another computer: open the WireGuard server, **Add Client**, click **download**
-before **Save**, then **Apply Changes**.
+For another computer: open the WireGuard server, **Add Client**, **Save**, then
+**download** its file.
 
 **Fully automatic** creation of clients works with **Directly** (a console key,
 while on the console's network) or a self-hosted controller.
