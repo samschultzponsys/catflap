@@ -288,7 +288,16 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
                                                          f"New API key for '{name}':",
                                                          QtWidgets.QLineEdit.Password)
                 if ok and key.strip():
-                    m.set_gateway_secret(name, "api_key", key.strip())
+                    names = [name]
+                    others = m.gateways_sharing_key(name)
+                    if others and QtWidgets.QMessageBox.question(
+                            self, "Change API key", "These gateways use the same key: "
+                            f"{', '.join(others)}.\n\nUse the new key for them too?",
+                            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                            QtWidgets.QMessageBox.Yes) == QtWidgets.QMessageBox.Yes:
+                        names += others
+                    for n in names:
+                        m.set_gateway_secret(n, "api_key", key.strip())
                     old = m.key_expiry(name)
                     date, ok = QtWidgets.QInputDialog.getText(
                         self, "When does the key expire?",
@@ -297,12 +306,14 @@ class MainWindow(QtWidgets.QMainWindow if QtWidgets else object):
                         "the key never expires.", QtWidgets.QLineEdit.Normal, "")
                     if ok:
                         try:
-                            m.set_key_expiry(name, date.strip() or None)
+                            for n in names:
+                                m.set_key_expiry(n, date.strip() or None)
                         except ValueError:
                             QtWidgets.QMessageBox.warning(self, "CatFlap", f"“{date}” isn't a date "
                                                           "like 2027-03-31; the expiry wasn't saved.")
                             m.set_key_expiry(name, old.isoformat() if old else None)
-                    a._key_warned.pop(name, None)
+                    for n in names:
+                        a._key_warned.pop(n, None)
                     QtWidgets.QMessageBox.information(self, "CatFlap", "API key updated.")
             elif act == "gw-remove":
                 if QtWidgets.QMessageBox.question(
@@ -718,7 +729,7 @@ class TrayApp(QtCore.QObject if QtCore else object):
             self._key_warned[name] = (why, today)
             self.tray.showMessage(
                 f"CatFlap: gateway “{name}”", f"{why[0].upper()}{why[1:]}. Create a new key (UniFi: "
-                "Settings → Control Plane → Integrations, or unifi.ui.com → API Keys) and paste it "
+                "Settings → Control Plane → Integrations, or unifi.ui.com → Settings → API Keys) and paste it "
                 "in Advanced view → Gateways → Change API key.",
                 QtWidgets.QSystemTrayIcon.Warning, 15000)
 

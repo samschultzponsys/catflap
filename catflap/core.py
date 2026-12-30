@@ -133,18 +133,55 @@ class Manager:
     def add_unifi_cloud_gateway(self, api_key: str, console_id: str, console_name: str = "") -> str:
         """Save a UniFi console reached through unifi.ui.com's cloud connector.
 
-        Re-adding the same console updates its key instead of duplicating it.
+        Re-adding the same console updates its key instead of duplicating it. A key that
+        another console already uses brings its expiry date along.
         """
         from .drivers.unifi import cloud_url
-        for n, g in self.store.gateways().items():
-            if (g.get("options") or {}).get("console_id") == console_id:
-                self.secrets.set(gateway_key(n, "api_key"), api_key)
-                return n
+        expires = next((k["expires"] for k in self.saved_unifi_cloud_keys()
+                        if k["key"] == api_key), None)
+        existing = self.unifi_cloud_gateway(console_id)
+        if existing:
+            if self.secrets.get(gateway_key(existing, "api_key")) != api_key:
+                self.secrets.set(gateway_key(existing, "api_key"), api_key)
+                self.set_key_expiry(existing, expires)      # the old key's date is meaningless now
+            return existing
         name = self.unique_gateway_name(f"unifi-{console_name or console_id}")
         self.add_gateway(name, "unifi", cloud_url(console_id), api_key=api_key,
                          options={"mode": "cloud", "console_id": console_id,
                                   "console_name": console_name})
+        if expires:
+            self.set_key_expiry(name, expires)
         return name
+
+    def unifi_cloud_gateway(self, console_id: str) -> str | None:
+        """The gateway that is this UniFi console through the cloud, if it's been added."""
+        return next((n for n, g in self.store.gateways().items()
+                     if (g.get("options") or {}).get("console_id") == console_id), None)
+
+    def saved_unifi_cloud_keys(self) -> list[dict[str, Any]]:
+        """The different unifi.ui.com API keys already saved, each with the gateways using it:
+        ``[{key, gateways, consoles, expires}]``. One key covers every console in its site
+        group, so any of them can be used to add another console from that group."""
+        out: dict[str, dict[str, Any]] = {}
+        for n, g in self.store.gateways().items():
+            opts = g.get("options") or {}
+            if g.get("vendor") != "unifi" or opts.get("mode") != "cloud":
+                continue
+            key = self.secrets.get(gateway_key(n, "api_key"))
+            if not key:
+                continue
+            k = out.setdefault(key, {"key": key, "gateways": [], "consoles": [], "expires": None})
+            k["gateways"].append(n)
+            k["consoles"].append(opts.get("console_name") or n)
+            k["expires"] = k["expires"] or opts.get(self.KEY_EXPIRES)
+        return list(out.values())
+
+    def gateways_sharing_key(self, name: str) -> list[str]:
+        """Other UniFi cloud gateways that use the same API key as ``name``."""
+        for k in self.saved_unifi_cloud_keys():
+            if name in k["gateways"]:
+                return [n for n in k["gateways"] if n != name]
+        return []
 
     def remove_gateway(self, name: str) -> None:
         users = [p.name for p in self.store.profiles().values() if p.gateway == name]

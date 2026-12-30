@@ -235,6 +235,76 @@ def test_gateway_wizard_cloud_single_console(qapp, manager, no_popups, monkeypat
     assert manager.add_unifi_cloud_gateway("K3", "AA:11", "Home UDM") == w.gateway
 
 
+def test_site_wizard_reuses_saved_cloud_key(qapp, manager, no_popups, monkeypatch):
+    from catflap.drivers import unifi
+    asked = []
+    monkeypatch.setattr(unifi, "list_cloud_consoles", lambda key: asked.append(key) or CONSOLES)
+    first = manager.add_unifi_cloud_gateway("GROUPKEY", "AA:11", "Home UDM")
+    manager.set_key_expiry(first, "2099-01-31")
+    w = ui_wizards.SiteWizard(manager)
+    w.show()
+    pick(w, "unifi")
+    access = w.currentPage()
+    assert "Home UDM" in access.saved.currentText() and access.key_box.isHidden()
+    assert access.isComplete()                       # nothing to paste
+    w.next()
+    cp = w.currentPage()
+    assert w.currentId() == ui_wizards.P_CONSOLE and asked == ["GROUPKEY"]
+    assert "already added" in cp.list.item(0).text()
+    assert cp.list.currentRow() == 1                 # the first console that isn't added yet
+    w.next()
+    assert w.currentId() == ui_wizards.P_SITE, no_popups
+    assert w.gateway != first
+    assert manager.secrets.get(f"gateway/{w.gateway}/api_key") == "GROUPKEY"
+    assert manager.key_expiry(w.gateway).isoformat() == "2099-01-31"
+
+
+def test_unifi_page_can_still_paste_another_key(qapp, manager, no_popups, monkeypatch):
+    from catflap.drivers import unifi
+    asked = []
+    monkeypatch.setattr(unifi, "list_cloud_consoles", lambda key: asked.append(key) or CONSOLES[1:])
+    manager.add_unifi_cloud_gateway("GROUPKEY", "AA:11", "Home UDM")
+    w = ui_wizards.SiteWizard(manager)
+    w.show()
+    pick(w, "unifi")
+    access = w.currentPage()
+    access.direct.setChecked(True)
+    assert access.saved.isHidden() and not access.key_box.isHidden()   # cloud keys only
+    access.cloud.setChecked(True)
+    access.saved.setCurrentIndex(access.saved.count() - 1)
+    assert not access.key_box.isHidden() and not access.isComplete()
+    access.key.setText("OTHERGROUP")
+    w.next()
+    assert w.currentId() == ui_wizards.P_CONSOLE and asked == ["OTHERGROUP"]
+
+
+def test_gateway_wizard_saved_key_with_nothing_new(qapp, manager, no_popups, monkeypatch):
+    from catflap.drivers import unifi
+    monkeypatch.setattr(unifi, "list_cloud_consoles", lambda key: CONSOLES[:1])
+    manager.add_unifi_cloud_gateway("GROUPKEY", "AA:11", "Home UDM")
+    w = ui_wizards.GatewayWizard(manager)
+    w.show()
+    w.next()
+    assert not w.access_page.validatePage()
+    assert any("already in CatFlap" in m for _, m in no_popups)
+
+
+def test_change_key_updates_gateways_sharing_it(qapp, manager, monkeypatch):
+    a = manager.add_unifi_cloud_gateway("OLD", "AA:11", "Home UDM")
+    b = manager.add_unifi_cloud_gateway("OLD", "BB:22", "Office UCG")
+    c = manager.add_unifi_cloud_gateway("OTHER", "CC:33", "Cabin")
+    app = tray.TrayApp(qapp, manager)
+    app.timer.stop()
+    app.show_window()
+    answers = iter([("NEW", True), ("2099-01-31", True)])
+    monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *x, **k: next(answers))
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", lambda *x, **k: QtWidgets.QMessageBox.Yes)
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *x, **k: None)
+    app.window.on_action("gw-key", a)
+    assert [manager.secrets.get(f"gateway/{n}/api_key") for n in (a, b, c)] == ["NEW", "NEW", "OTHER"]
+    assert manager.key_expiry(b).isoformat() == "2099-01-31" and manager.key_expiry(c) is None
+
+
 def test_update_dialog_flatpak_manual_then_restart(qapp, monkeypatch, tmp_path):
     from catflap import update, ui_update
     rel = update.ReleaseInfo(version="9.9", url="https://x/releases/v9.9", notes="* new stuff",

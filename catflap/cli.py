@@ -140,11 +140,25 @@ def _pick_console(consoles: list[dict], wanted: str | None) -> dict:
                        + ", ".join(f"{c['name']} ({c['id']})" for c in consoles))
 
 
+def _cloud_key(m: Manager, a) -> str | None:
+    """The unifi.ui.com key to use: a saved gateway's (--key-from) or one that's typed in."""
+    if not a.key_from:
+        return read_secret("unifi.ui.com API key: ", "CATFLAP_API_KEY", a.api_key_stdin)
+    if a.api_key_stdin:
+        raise CatflapError("use either --key-from or --api-key-stdin, not both")
+    m.store.gateway(a.key_from)              # a clear error if there's no such gateway
+    for k in m.saved_unifi_cloud_keys():
+        if a.key_from in k["gateways"]:
+            return k["key"]
+    raise CatflapError(f"gateway {a.key_from!r} has no saved unifi.ui.com API key")
+
+
 def cmd_gateway_consoles(m: Manager, a, out: Out) -> int:
     from .drivers.unifi import list_cloud_consoles
-    key = read_secret("unifi.ui.com API key: ", "CATFLAP_API_KEY", a.api_key_stdin)
+    key = _cloud_key(m, a)
     if not key:
-        out.say("An API key from unifi.ui.com (Settings > API Keys) is needed.")
+        out.say("An API key from unifi.ui.com (Settings > API Keys) is needed. To reuse one "
+                "you've already saved: --key-from GATEWAY.")
         return EXIT_USAGE
     consoles = list_cloud_consoles(key)
     out.put("consoles", consoles)
@@ -154,17 +168,21 @@ def cmd_gateway_consoles(m: Manager, a, out: Out) -> int:
 
 
 def cmd_gateway_add(m: Manager, a, out: Out) -> int:
+    if a.key_from and not a.cloud:
+        raise CatflapError("--key-from only works with --cloud")
     if a.cloud:
         if a.vendor != "unifi":
             raise CatflapError("--cloud is only available for UniFi so far")
         from .drivers.unifi import list_cloud_consoles
-        key = read_secret("unifi.ui.com API key: ", "CATFLAP_API_KEY", a.api_key_stdin)
+        key = _cloud_key(m, a)
         if not key:
-            out.say("An API key from unifi.ui.com (Settings > API Keys) is needed.")
+            out.say("An API key from unifi.ui.com (Settings > API Keys) is needed. To reuse one "
+                "you've already saved: --key-from GATEWAY.")
             return EXIT_USAGE
         c = _pick_console(list_cloud_consoles(key), a.console)
+        known = m.unifi_cloud_gateway(c["id"])     # sites may refer to it: never rename it
         name = m.add_unifi_cloud_gateway(key, c["id"], c["name"])
-        if name != a.name and a.name not in m.store.gateways():
+        if not known and name != a.name and a.name not in m.store.gateways():
             # keep the user's chosen name
             m.store.put_gateway(a.name, m.store.gateway(name))
             m.store.remove_gateway(name)
@@ -225,11 +243,15 @@ def cmd_gateway_set_key(m: Manager, a, out: Out) -> int:
     if not v:
         out.say("Nothing entered.")
         return EXIT_USAGE
+    shared = m.gateways_sharing_key(a.name) if what == "api_key" else []
     m.set_gateway_secret(a.name, what, v)
     out.say(f"Updated the {what.replace('_', ' ')} for '{a.name}'.")
     if what == "api_key" and a.expires is not None:
         m.set_key_expiry(a.name, a.expires if a.expires not in ("", "never") else None)
         out.say(f"Expiry: {a.expires or 'never'}.")
+    if shared:
+        out.say(f"Still using the old key: {', '.join(shared)}. Run set-key for them too if it "
+                "was replaced.")
     return EXIT_OK
 
 
@@ -764,10 +786,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cloud", action="store_true",
                    help="UniFi: reach the console through unifi.ui.com with an account API key")
     p.add_argument("--console", help="with --cloud: console name or id (see 'gateway consoles')")
+    p.add_argument("--key-from", metavar="GATEWAY",
+                   help="with --cloud: use this gateway's saved API key (one key covers its whole site group)")
     p.add_argument("-y", "--yes", action="store_true")
     p.set_defaults(fn=cmd_gateway_add)
     p = gs.add_parser("consoles", help="list the UniFi consoles on a unifi.ui.com account")
     p.add_argument("--api-key-stdin", action="store_true")
+    p.add_argument("--key-from", metavar="GATEWAY",
+                   help="use this gateway's saved API key")
     p.set_defaults(fn=cmd_gateway_consoles)
     p = gs.add_parser("list", help="list gateways")
     p.set_defaults(fn=cmd_gateway_list)

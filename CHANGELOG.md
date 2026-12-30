@@ -3,6 +3,19 @@
 Versions are `MAJOR.MINOR`; the minor number runs 0–9 and then rolls over
 (1.9 → 2.0). Every release is tagged `vMAJOR.MINOR`.
 
+## 5.1
+
+- **Add another UniFi site without a new API key.** One unifi.ui.com key covers every
+  console in its site group (Fabric). *Add a site → UniFi* and *Add a gateway* now offer the
+  keys CatFlap already saved, and the console list marks the ones already added and selects
+  the first new one. On the command line: `catflap gateway add … --cloud --key-from GATEWAY`
+  and `catflap gateway consoles --key-from GATEWAY`.
+- **Change API key…** offers to update every gateway that shares the key.
+- The steps for finding **API Keys** on unifi.ui.com match its current menus: site group →
+  Sites → Settings → API Keys.
+- Fixed: `catflap gateway add NAME --cloud` for a console already added under another name
+  renamed that gateway, which cut its sites off from it. It now keeps its name.
+
 ## 5.0
 
 - **AdGuard "Failed to start… No certificate" is fixed by CatFlap.** With HTTPS filtering

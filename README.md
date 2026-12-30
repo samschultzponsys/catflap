@@ -289,7 +289,7 @@ guide, step by step.
 
 | Brand | How CatFlap reaches it | What you do |
 |---|---|---|
-| **UniFi** | **UniFi cloud** (unifi.ui.com Site Manager API, through Ubiquiti's cloud connector). Works from anywhere. | Paste one account API key, pick your console |
+| **UniFi** | **UniFi cloud** (unifi.ui.com Site Manager API, through Ubiquiti's cloud connector). Works from anywhere. | Paste one API key per site group, pick your console |
 | **TP-Link Omada** | No API yet (planned: Omada Open API). | Add this computer as a WireGuard peer, type 4 values back |
 | **Alta Labs** | No public API. | Download a WireGuard file for this computer, pick it |
 | **Other WireGuard routers** | — | A WireGuard file, or the typed-in route |
@@ -300,11 +300,11 @@ CatFlap doesn't need your router's local address. It talks to the console
 through Ubiquiti's cloud, the same way unifi.ui.com does.
 
 1. Sign in at [unifi.ui.com](https://unifi.ui.com).
-2. In the **dropdown at the top left**, choose the **site group** that contains the
-   console you want. UniFi calls these groups a Fabric or organization; consoles
-   that aren't in one are under **Independent Sites**. **A key only works for the
-   group selected when it's created.**
-3. Open **API Keys** in the left menu → **Create New API Key**:
+2. Under **Organization Fabrics**, choose the **site group** that contains the
+   console you want. Consoles that aren't in one are under **Independent Sites**.
+   **A key only works for the group selected when it's created.**
+3. With **Sites** selected at the top, open **Settings** in the bar on the left →
+   **API Keys** → **Create New API Key** (the group's name is shown above that menu):
    - **Name:** `catflap`.
    - **Expiration:** the longest you're comfortable with; a year is a good balance.
      Note the date: UniFi's API doesn't report it, so CatFlap asks for it when you paste
@@ -315,11 +315,23 @@ through Ubiquiti's cloud, the same way unifi.ui.com does.
    - **Minimum scope:**
      - **Site Manager:** on. It lets CatFlap find your consoles.
      - **UniFi Applications:** on, with only **Network** (Protect isn't needed).
-     - **Sites:** the sites you want to reach, or All Sites.
+     - **Sites:** All Sites, or every site you want to reach.
 
    Copy the key; it's shown only once.
 4. In CatFlap: **Add a site → UniFi → Through the UniFi cloud**, paste the key and
    pick your console from the list.
+
+**Another site in the same group?** You don't need a new key. Run **Add a site →
+UniFi** again: CatFlap offers the key it already saved and lists the consoles it covers.
+On the command line, use `--key-from` with a gateway you've already added:
+
+```bash
+catflap gateway add office --vendor unifi --cloud --key-from home --console "Office UCG"
+```
+
+If the console isn't listed, the key was limited to certain sites when it was made. When
+you replace a key in **Change API key…**, CatFlap offers to update every gateway that
+shares it.
 
 **Several groups?** Consoles in another group need that group's own key. Run
 **Add a site** again with it; each key is stored separately.
@@ -735,8 +747,9 @@ menu. The guide asks one thing at a time:
    another WireGuard router. If you've already added a UniFi console, you can
    pick it.
 2. **UniFi (automatic):**
-   - **Connect to UniFi:** *Through the UniFi cloud* (default) with the exact
-     steps to create a unifi.ui.com API key in the right site group, or
+   - **Connect to UniFi:** *Through the UniFi cloud* (default) with a key you've
+     already saved, or the exact steps to create a unifi.ui.com API key in the right
+     site group; or
      *Directly* when you're on the console's network. No router address is
      needed for the cloud.
    - **Which console?** A list of the consoles in that key's site group.
@@ -1018,8 +1031,8 @@ Exit codes: `0` ok, `1` error, `2` usage, `3` checks failed.
 | `catflap version` | Version and install method |
 | `catflap update [--check] [-y]` | Check for a new release; update automatically or show how |
 | `catflap cleanup [--yes] [--runtimes]` | List (and remove) old or duplicate CatFlap installs; also deletes old update downloads and fixes a stale start-at-login entry |
-| `catflap gateway add NAME --vendor {unifi,omada,alta,generic} [--cloud [--console C]] [--url URL] [--tofu \| --fingerprint FP \| --ca-file F \| --insecure] [--api-key-stdin] [--username U] [--password-stdin] [--legacy-controller]` | Add or update a gateway |
-| `catflap gateway consoles` | List the UniFi consoles on a unifi.ui.com account |
+| `catflap gateway add NAME --vendor {unifi,omada,alta,generic} [--cloud [--console C] [--key-from GATEWAY]] [--url URL] [--tofu \| --fingerprint FP \| --ca-file F \| --insecure] [--api-key-stdin] [--username U] [--password-stdin] [--legacy-controller]` | Add or update a gateway |
+| `catflap gateway consoles [--key-from GATEWAY]` | List the UniFi consoles a unifi.ui.com key covers |
 | `catflap gateway list` | List gateways |
 | `catflap gateway remove NAME` | Remove a gateway and its stored credentials |
 | `catflap gateway set-key NAME [--password] [--stdin] [--expires YYYY-MM-DD]` | Replace the stored API key or password; `--expires` remembers when the key runs out (warned two weeks ahead) |

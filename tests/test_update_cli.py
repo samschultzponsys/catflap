@@ -111,6 +111,27 @@ def test_cli_gateway_add_cloud(manager, monkeypatch, capsys):
     assert g["url"].endswith("/consoles/AA:11") and manager.secrets.get("gateway/home2/api_key") == "K"
 
 
+def test_cli_gateway_add_cloud_with_saved_key(manager, monkeypatch, capsys):
+    from catflap.drivers import unifi
+    asked = []
+    monkeypatch.delenv("CATFLAP_API_KEY", raising=False)
+    monkeypatch.setattr(unifi, "list_cloud_consoles", lambda key: asked.append(key) or [
+        {"id": "AA:11", "name": "Home UDM"}, {"id": "BB", "name": "Office"}])
+    first = manager.add_unifi_cloud_gateway("GROUPKEY", "AA:11", "Home UDM")
+    add = ["gateway", "add", "office", "--vendor", "unifi", "--cloud"]
+    assert cli.main([*add, "--key-from", first, "--console", "Office"], manager=manager) == 0
+    assert asked == ["GROUPKEY"] and manager.secrets.get("gateway/office/api_key") == "GROUPKEY"
+    assert cli.main(["gateway", "consoles", "--key-from", "office"], manager=manager) == 0
+    # a console that's already added keeps its name: its sites refer to it
+    assert cli.main(["gateway", "add", "renamed", "--vendor", "unifi", "--cloud", "--key-from", first,
+                     "--console", "Home UDM"], manager=manager) == 0
+    assert first in manager.store.gateways() and "renamed" not in manager.store.gateways()
+    capsys.readouterr()
+    assert cli.main([*add, "--key-from", "home-gw"], manager=manager) == 1      # a console key
+    assert "no saved unifi.ui.com API key" in capsys.readouterr().err
+    assert "GROUPKEY" not in capsys.readouterr().out
+
+
 def test_installed_version_reads_json():
     import subprocess
     ok = lambda c: subprocess.CompletedProcess(c, 0, stdout='{"version": "1.4"}', stderr="")  # noqa: E731

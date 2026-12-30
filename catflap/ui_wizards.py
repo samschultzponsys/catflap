@@ -49,8 +49,9 @@ _Page = QtWidgets.QWizardPage if QtWidgets else object
 
 # ---------------------------------------------------------------- what each brand offers
 VENDORS = [
-    ("unifi", "UniFi (Ubiquiti)", "Automatic setup through the UniFi cloud (unifi.ui.com): you "
-                                  "paste one API key and pick your console. Works from anywhere."),
+    ("unifi", "UniFi (Ubiquiti)", "Automatic setup through the UniFi cloud (unifi.ui.com): "
+                                  "paste an API key, or use one you've already saved, and pick "
+                                  "your console. Works from anywhere."),
     ("omada", "TP-Link Omada", "You add this computer as a WireGuard peer in your Omada "
                                "controller and type a few details here. Step-by-step help included."),
     ("alta", "Alta Labs", "You download a WireGuard file for this computer from manage.alta.inc "
@@ -86,11 +87,13 @@ UNIFI_CLOUD_HELP = """
 <p><b>Get a UniFi cloud API key</b> (one time, about a minute, from any computer):</p>
 <ol>
 <li>Sign in at <a href="https://unifi.ui.com">unifi.ui.com</a>.</li>
-<li>In the <b>dropdown at the top left</b>, choose the <b>site group</b> (UniFi calls it a
-    Fabric or organization) that contains the console you want to reach, for example
-    <i>My Company</i>. Consoles that aren't in a group are under <b>Independent Sites</b>.
-    <b>The key only works for the group selected here.</b></li>
-<li>Open <b>API Keys</b> in the left menu and click <b>Create New API Key</b>:
+<li>Choose the <b>site group</b> (under <b>Organization Fabrics</b>) that contains the
+    console you want to reach, for example <i>My Company</i>. Consoles that aren't in a group
+    are under <b>Independent Sites</b>. <b>The key only works for the group selected
+    here.</b></li>
+<li>With <b>Sites</b> selected at the top, open <b>Settings</b> in the bar on the left, then
+    <b>API Keys</b>. The group's name is shown above that menu: check it's the right one.</li>
+<li>Click <b>Create New API Key</b>:
   <ul>
   <li><b>Name:</b> <i>CatFlap</i></li>
   <li><b>Expiration:</b> the longest you're comfortable with (a year is a good balance).
@@ -98,7 +101,8 @@ UNIFI_CLOUD_HELP = """
       Change API key.</li>
   <li><b>Site Manager:</b> on (lets CatFlap find your consoles)</li>
   <li><b>UniFi Applications:</b> on, with only <b>Network</b> (Protect isn't needed), and
-      <b>Sites:</b> the sites you want to reach (or All Sites)</li>
+      <b>Sites:</b> All Sites, or every site you want to reach (one key can serve them
+      all)</li>
   </ul></li>
 <li><b>Copy</b> the key (it's shown only once) and paste it below.</li>
 </ol>
@@ -109,6 +113,15 @@ the site. The console must show as <b>Online</b> on unifi.ui.com. Consoles in a
 Not the same as the <i>console</i> key under UniFi Network → Settings → Control Plane →
 Integrations: that one only works on the console's own network (choose <i>Directly</i> below).
 </small></p>
+"""
+
+UNIFI_SAVED_KEY_HELP = """
+<p><b>You already have a key for this.</b> A UniFi cloud API key works for every console in
+the site group (Fabric) it was made in, so you don't need a new one to add another site from
+the same group. Click <b>Next</b> to see the consoles it covers.</p>
+<p>Is the console in a <b>different</b> group, or missing from the list? Choose <b>Paste a
+different key</b> below and follow the steps. (A console from the same group is missing when
+the key was limited to certain <b>Sites</b>: that key can't see it.)</p>
 """
 
 UNIFI_DIRECT_HELP = """
@@ -478,28 +491,62 @@ class UnifiAccessPage(_Page):
         self.address = QtWidgets.QLineEdit()
         self.address.setPlaceholderText("the console's address on that network, e.g. 192.168.1.1")
         self.address_label = QtWidgets.QLabel("Console address")
-        form.addRow("API key", keyrow)
+        # A saved key covers its whole site group, so offer it for the next console too.
+        self.saved = QtWidgets.QComboBox()
+        self.saved_label = QtWidgets.QLabel("API key to use")
+        form.addRow(self.saved_label, self.saved)
+        self.key_label = QtWidgets.QLabel("API key")
+        self.key_box = QtWidgets.QWidget()
+        keyrow.setContentsMargins(0, 0, 0, 0)
+        self.key_box.setLayout(keyrow)
+        form.addRow(self.key_label, self.key_box)
         form.addRow(self.address_label, self.address)
         lay.addLayout(form)
         for w in (self.key, self.address):
             w.textChanged.connect(self.completeChanged)
         self.cloud.toggled.connect(self._mode)
+        self.saved.currentIndexChanged.connect(self._mode)
         self._mode()
 
-    def _mode(self) -> None:
-        cloud = self.cloud.isChecked()
-        self.help.setHtml(UNIFI_CLOUD_HELP if cloud else UNIFI_DIRECT_HELP)
+    def initializePage(self) -> None:  # noqa: N802 (Qt API)
+        if self.saved.count():
+            return                                  # came back to this page: keep the choice
+        try:
+            keys = self.wiz.m.saved_unifi_cloud_keys()
+        except Exception:  # noqa: BLE001 - keyring locked or missing: a key can still be pasted
+            keys = []
+        if keys:
+            for k in keys:
+                self.saved.addItem(f"Saved key (used for {', '.join(k['consoles'])})", k["key"])
+            self.saved.addItem("Paste a different key", None)
+        self._mode()
+
+    @property
+    def saved_key(self) -> str | None:
+        """The saved key to use, or None when one is to be pasted."""
+        return self.saved.currentData() if self.cloud.isChecked() else None
+
+    def _mode(self, *_a) -> None:
+        cloud, saved = self.cloud.isChecked(), bool(self.saved_key)
+        self.help.setHtml(UNIFI_DIRECT_HELP if not cloud
+                          else UNIFI_SAVED_KEY_HELP if saved else UNIFI_CLOUD_HELP)
+        for w in (self.saved, self.saved_label):
+            w.setVisible(cloud and self.saved.count() > 0)
+        for w in (self.key_box, self.key_label):
+            w.setVisible(not saved)
         self.address.setVisible(not cloud)
         self.address_label.setVisible(not cloud)
         self.completeChanged.emit()
 
     def isComplete(self) -> bool:  # noqa: N802 (Qt API)
+        if self.saved_key:
+            return True
         if not self.key.text().strip():
             return False
         return self.cloud.isChecked() or bool(self.address.text().strip())
 
     def validatePage(self) -> bool:  # noqa: N802 (Qt API)
-        m, key = self.wiz.m, self.key.text().strip()
+        m, key = self.wiz.m, self.saved_key or self.key.text().strip()
         if self.cloud.isChecked():
             from .drivers.unifi import list_cloud_consoles
             try:
@@ -512,9 +559,17 @@ class UnifiAccessPage(_Page):
                 QtWidgets.QMessageBox.warning(
                     self, "No consoles found",
                     "That key works, but it can't see any consoles. A unifi.ui.com key only "
-                    "covers the site group (Fabric) that was selected in the top-left dropdown "
+                    "covers the site group (Fabric) that was selected "
                     "when the key was created. Make a key in the group that contains your "
                     "console (or 'Independent Sites'), and check the console shows as Online.")
+                return False
+            if self.final and self.saved_key and all(
+                    m.unifi_cloud_gateway(c["id"]) for c in self.consoles):
+                QtWidgets.QMessageBox.information(
+                    self, "Nothing new to add",
+                    "Every console this key can see is already in CatFlap. For a console in "
+                    "another site group, or a site this key wasn't given access to, choose "
+                    "'Paste a different key'.")
                 return False
             self.wiz.cloud_key = key
             if len(self.consoles) == 1 and self.final:
@@ -557,7 +612,7 @@ class ConsolePage(_Page):
         self.final = final
         self.setTitle("Which console?")
         self.setSubTitle("The UniFi consoles in the site group this key was made for. Consoles in "
-                         "other groups need a key from that group.")
+                         "other groups, or sites left out when the key was made, need another key.")
         lay = QtWidgets.QVBoxLayout(self)
         self.list = QtWidgets.QListWidget()
         self.list.currentRowChanged.connect(lambda _r: self.completeChanged.emit())
@@ -565,14 +620,19 @@ class ConsolePage(_Page):
 
     def initializePage(self) -> None:  # noqa: N802 (Qt API)
         self.list.clear()
-        for c in self.wiz.access_page.consoles:
+        first_new = None
+        for i, c in enumerate(self.wiz.access_page.consoles):
             label = c["name"] + (f"  ({c['model']})" if c.get("model") else "")
             if not c.get("online", True):
                 label += "  - offline"
+            if self.wiz.m.unifi_cloud_gateway(c["id"]):
+                label += "  - already added"
+            elif first_new is None:
+                first_new = i
             it = QtWidgets.QListWidgetItem(label)
             it.setData(Qt.UserRole, c)
             self.list.addItem(it)
-        self.list.setCurrentRow(0)
+        self.list.setCurrentRow(first_new or 0)
 
     def isComplete(self) -> bool:  # noqa: N802 (Qt API)
         return self.list.currentItem() is not None

@@ -6,7 +6,7 @@ Two ways to reach a console:
   unifi.ui.com. Requests go through Ubiquiti's cloud connector,
   ``https://api.ui.com/v1/connector/consoles/<console id>/proxy/network/...``,
   so the console never has to be reachable from where you are. One key covers
-  every console the account owns. :func:`list_cloud_consoles` finds them.
+  the consoles in the site group (Fabric) it was made in. :func:`list_cloud_consoles` finds them.
 * **Direct:** the console's own address and a console-level Network API key
   (Settings > Control Plane > Integrations). Only works on the local network.
 
@@ -75,7 +75,8 @@ def list_cloud_consoles(api_key: str, client: JsonClient | None = None) -> list[
             if e.status in (401, 403):
                 raise DriverError(
                     "unifi.ui.com refused the API key. Create one at unifi.ui.com: pick the site "
-                    "group (Fabric) in the top-left dropdown, then API Keys > Create New API Key.") from e
+                    "group (Fabric), then Sites (top) > Settings (left bar) > API Keys > "
+                    "Create New API Key.") from e
             raise
         for h in (resp or {}).get("data", []):
             if h.get("type") not in (None, "console", "network-server"):
